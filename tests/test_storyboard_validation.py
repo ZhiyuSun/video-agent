@@ -1,0 +1,71 @@
+"""用假模型输出验证分镜校验和修复指令。"""
+
+import json
+import unittest
+from copy import deepcopy
+
+from agent import build_repair_message, validate_storyboard
+from schemas import Storyboard
+from tests.storyboard_self_check import BICYCLE, TARGET_SECONDS
+
+
+class StoryboardValidationTest(unittest.TestCase):
+    def assert_invalid(self, raw, expected_issues):
+        result = validate_storyboard(raw, TARGET_SECONDS)
+        self.assertFalse(result.valid)
+        self.assertIsNone(result.storyboard)
+        self.assertCountEqual(
+            [(issue["path"], issue["code"]) for issue in result.issues],
+            expected_issues,
+        )
+        for issue in result.issues:
+            self.assertEqual(set(issue), {"path", "code", "message"})
+            self.assertTrue(issue["message"])
+
+        repair_message = build_repair_message(result.issues)
+        self.assertIn(json.dumps(result.issues, ensure_ascii=False), repair_message)
+        self.assertIn("只返回修正后的完整分镜 JSON", repair_message)
+        self.assertIn("目标时长", repair_message)
+
+    def test_invalid_json(self):
+        self.assert_invalid('{"title":', [("$", "json_invalid")])
+
+    def test_field_errors(self):
+        payload = deepcopy(BICYCLE)
+        del payload["title"]
+        payload["shots"][0]["seconds"] = "6"
+        self.assert_invalid(
+            json.dumps(payload, ensure_ascii=False),
+            [("title", "missing"), ("shots.0.seconds", "int_type")],
+        )
+
+    def test_business_errors(self):
+        payload = deepcopy(BICYCLE)
+        payload["total_seconds"] = TARGET_SECONDS + 1
+        payload["shots"][0]["narration"] *= 2
+        payload["shots"][1]["shot"] = 4
+        self.assert_invalid(
+            json.dumps(payload, ensure_ascii=False),
+            [
+                ("total_seconds", "duration_mismatch"),
+                ("shots.0.narration", "narration_too_fast"),
+                ("shots.1.shot", "shot_out_of_sequence"),
+            ],
+        )
+
+    def test_valid_storyboard(self):
+        raw = json.dumps(BICYCLE, ensure_ascii=False)
+        result = validate_storyboard(raw, TARGET_SECONDS)
+        self.assertTrue(result.valid)
+        self.assertEqual(result.issues, [])
+        self.assertIsInstance(result.storyboard, Storyboard)
+        self.assertEqual(result.storyboard.model_dump(), BICYCLE)
+
+    def test_invalid_target_is_a_caller_error(self):
+        raw = json.dumps(BICYCLE, ensure_ascii=False)
+        with self.assertRaises(TypeError):
+            validate_storyboard(raw, 0)
+
+    def test_invalid_target_takes_precedence_over_invalid_json(self):
+        with self.assertRaises(TypeError):
+            validate_storyboard('{"title":', 0)

@@ -18,6 +18,10 @@ NonEmptyText = Annotated[str, StringConstraints(strip_whitespace=True, min_lengt
 MAX_NARRATION_RATE = 4.5
 
 
+def is_valid_target_seconds(target_seconds: object) -> bool:
+    return type(target_seconds) is int and target_seconds > 0
+
+
 class Shot(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -45,7 +49,7 @@ class Storyboard(BaseModel):
     def require_target_seconds(cls, data: object, info: ValidationInfo) -> object:
         context = info.context if isinstance(info.context, dict) else {}
         target_seconds = context.get("target_seconds")
-        if type(target_seconds) is not int or target_seconds <= 0:
+        if not is_valid_target_seconds(target_seconds):
             # 调用方配置错误应直接冒泡，修复循环只捕获 ValidationError。
             raise TypeError("调用方必须通过 context['target_seconds'] 提供正整数目标时长")
         return data
