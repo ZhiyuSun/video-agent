@@ -12,6 +12,7 @@
 | `runtime/` | 模型调用、重试、日志、每次 run 的记录 |
 | `tools/` | 外部能力：TTS、图片生成、ffmpeg 合成 |
 | `schemas.py` | 结构化输出的数据契约（Pydantic） |
+| `docs/design/` | 设计说明与取舍记录 |
 | `tests/` | 使用固定样例的本地单元测试与分镜自检 |
 | `evals/` | 真实模型输出的质量评测 |
 | `runs/` | 每次运行的产物，不入库 |
