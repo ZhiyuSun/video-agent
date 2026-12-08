@@ -40,17 +40,19 @@ class Storyboard(BaseModel):
         description="视频总时长，单位为秒，必须等于用户指定的目标时长及各镜时长之和。",
     )
 
-    @model_validator(mode="after")
-    def validate_business_rules(self, info: ValidationInfo) -> "Storyboard":
-        # 目标时长由调用方传入，total_seconds 是分镜声明的时长。
+    @model_validator(mode="before")
+    @classmethod
+    def require_target_seconds(cls, data: object, info: ValidationInfo) -> object:
         context = info.context if isinstance(info.context, dict) else {}
         target_seconds = context.get("target_seconds")
         if type(target_seconds) is not int or target_seconds <= 0:
-            raise PydanticCustomError(
-                "invalid_target_seconds",
-                "调用方必须通过 context['target_seconds'] 提供正整数目标时长",
-            )
+            # 调用方配置错误应直接冒泡，修复循环只捕获 ValidationError。
+            raise TypeError("调用方必须通过 context['target_seconds'] 提供正整数目标时长")
+        return data
 
+    @model_validator(mode="after")
+    def validate_business_rules(self, info: ValidationInfo) -> "Storyboard":
+        target_seconds = info.context["target_seconds"]
         actual_seconds = sum(shot.seconds for shot in self.shots)
         errors: list[InitErrorDetails] = []
 

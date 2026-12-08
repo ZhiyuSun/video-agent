@@ -1,6 +1,7 @@
 """从仓库根目录运行：python -m evals.storyboard_self_check。"""
 
 from copy import deepcopy
+from json import dumps
 
 from pydantic import ValidationError
 
@@ -47,6 +48,20 @@ def assert_invalid(name, payload, expected_loc):
         raise AssertionError(f"{name}：预期出现 {expected_loc}，实际通过校验")
 
 
+def assert_missing_context():
+    for validate, payload in (
+        (Storyboard.model_validate, BICYCLE),
+        (Storyboard.model_validate_json, dumps(BICYCLE, ensure_ascii=False)),
+    ):
+        try:
+            validate(payload)
+        except TypeError as error:
+            assert "context['target_seconds']" in str(error), str(error)
+            print(f"通过：{validate.__name__} 缺少 context → TypeError")
+        else:
+            raise AssertionError(f"{validate.__name__} 缺少 context 时应抛 TypeError")
+
+
 def main():
     Storyboard.model_validate(BICYCLE, context={"target_seconds": TARGET_SECONDS})
     print("通过：合法的三镜、20 秒分镜")
@@ -67,6 +82,15 @@ def main():
     skipped_number = deepcopy(BICYCLE)
     skipped_number["shots"][1]["shot"] = 4
     assert_invalid("第二镜编号跳号", skipped_number, ("shots", 1, "shot"))
+
+    assert_missing_context()
+
+    assert_invalid("镜头列表为空", dict(BICYCLE, shots=[]), ("shots",))
+    assert_invalid("分镜有额外字段", dict(BICYCLE, extra_field=True), ("extra_field",))
+
+    extra_shot_field = deepcopy(BICYCLE)
+    extra_shot_field["shots"][0]["extra_field"] = True
+    assert_invalid("镜头有额外字段", extra_shot_field, ("shots", 0, "extra_field"))
 
 
 if __name__ == "__main__":
