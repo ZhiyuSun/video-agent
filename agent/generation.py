@@ -3,7 +3,7 @@
 import json
 from dataclasses import dataclass
 
-from llm_types import Message, ModelCall
+from llm_types import Message, ModelCall, ModelCallError
 from schemas import Storyboard, is_valid_target_seconds
 
 from .repair import build_repair_message
@@ -29,6 +29,15 @@ class RepairAttempt:
 class StoryboardGenerationError(RuntimeError):
     def __init__(self, attempts: list[RepairAttempt]):
         super().__init__(f"调用模型 {len(attempts)} 次后，分镜仍未通过校验")
+        self.attempts = attempts
+
+
+class StoryboardModelCallError(ModelCallError):
+    """模型调用中断时保留之前各轮的校验记录。"""
+
+    def __init__(self, model_error: ModelCallError, attempts: list[RepairAttempt]):
+        super().__init__(str(model_error))
+        self.model_error = model_error
         self.attempts = attempts
 
 
@@ -72,7 +81,10 @@ def generate_storyboard(
     max_calls = max_repairs + 1
 
     for attempt in range(1, max_calls + 1):
-        raw_output = call_model([message.copy() for message in messages])
+        try:
+            raw_output = call_model([message.copy() for message in messages])
+        except ModelCallError as exc:
+            raise StoryboardModelCallError(exc, attempts) from exc
         validation = validate_storyboard(raw_output, target_seconds)
         if validation.valid:
             assert validation.storyboard is not None

@@ -43,7 +43,10 @@ DeepSeek 沿用默认思考模式和文本输出，由 agent 校验分镜 JSON �
 python cli.py "为什么自行车骑起来不会倒？" --seconds 20
 ```
 
-成功时输出 `runs/<时间戳>/storyboard.json` 的路径。分镜经过修复仍未通过校验时，写入 `attempts.json` 并退出 1。
+每次分镜生成都会在 `runs/<时间戳>/run.json` 记录结果、主题、目标时长、模型、UTC 开始时间、总耗时及按轮次排列的模型调用耗时。耗时单位为秒，失败的模型调用也计入轮数。
+
+- `success` 写入 `storyboard.json`。
+- `repair_exhausted` 或 `model_call_failed` 写入 `attempts.json` 和错误类型，并退出 1。`attempts.json` 保留截至失败前已完成的校验失败记录。
 
 ## 状态
 

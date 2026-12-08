@@ -75,16 +75,21 @@ class Storyboard(BaseModel):
                 "input": self.total_seconds,
             })
 
+        rate_numerator, rate_denominator = MAX_NARRATION_RATE.as_integer_ratio()
         for index, shot in enumerate(self.shots):
-            if len(shot.narration) / shot.seconds > MAX_NARRATION_RATE:
+            # 字段校验已去掉首尾空白，整数除法把本镜可用字数向下取整。
+            narration_length = len(shot.narration)
+            max_chars = shot.seconds * rate_numerator // rate_denominator
+            if narration_length > max_chars:
                 errors.append({
                     "type": PydanticCustomError(
                         "narration_too_fast",
-                        "{seconds} 秒内有 {length} 个字符，超过每秒 {limit} 个字符的上限",
+                        "本镜 {seconds} 秒最多 {max_chars} 字（含标点），当前 {length} 字，需删 {excess} 字，不要改 seconds",
                         {
                             "seconds": shot.seconds,
-                            "length": len(shot.narration),
-                            "limit": MAX_NARRATION_RATE,
+                            "max_chars": max_chars,
+                            "length": narration_length,
+                            "excess": narration_length - max_chars,
                         },
                     ),
                     "loc": ("shots", index, "narration"),

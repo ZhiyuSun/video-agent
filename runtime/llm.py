@@ -6,20 +6,34 @@ from typing import cast
 from openai import APIError, APIStatusError, OpenAI
 from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
 
-from llm_types import Message
+from llm_types import Message, ModelCallError as ModelCallError
 
 
-class ModelCallError(RuntimeError):
-    """模型服务配置、请求或响应有误。"""
+class OpenAIChatModel:
+    """为一次运行保存模型配置，并提供符合 ModelCall 的调用入口。"""
+
+    def __init__(self) -> None:
+        self._config = {
+            name: os.environ.get(name, "").strip()
+            for name in ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL")
+        }
+        self.model = self._config["LLM_MODEL"] or None
+
+    def __call__(self, messages: list[Message]) -> str:
+        return _complete(messages, self._config)
+
+    def redact(self, text: str) -> str:
+        api_key = self._config["LLM_API_KEY"]
+        return text.replace(api_key, "[已隐藏]") if api_key else text
 
 
 def call_model(messages: list[Message]) -> str:
     """发送聊天消息并返回首条回复的正文。"""
-    # 调用时读取配置，导入模块和运行 agent 的测试都无需准备密钥。
-    config = {
-        name: os.environ.get(name, "").strip()
-        for name in ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL")
-    }
+    return OpenAIChatModel()(messages)
+
+
+def _complete(messages: list[Message], config: dict[str, str]) -> str:
+    # 在调用前校验配置，使 CLI 也能记录第一次调用就失败的运行。
     missing = [name for name, value in config.items() if not value]
     if missing:
         raise ModelCallError(f"缺少环境变量：{', '.join(missing)}")

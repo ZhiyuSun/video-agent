@@ -72,6 +72,23 @@ class StoryboardValidationTest(unittest.TestCase):
             ],
         )
 
+    def test_narration_limit_rounds_down_and_counts_trimmed_text(self):
+        shot = {"shot": 1, "seconds": 3, "visual": "自行车转弯", "narration": ""}
+        payload = {"title": "自行车", "total_seconds": 3, "shots": [shot]}
+
+        shot["narration"] = "  " + "字" * 13 + "\n"
+        self.assertTrue(validate_storyboard(json.dumps(payload), 3).valid)
+
+        shot["narration"] = "  " + "字" * 17 + "。\n"
+        result = validate_storyboard(json.dumps(payload), 3)
+        expected_message = "本镜 3 秒最多 13 字（含标点），当前 18 字，需删 5 字，不要改 seconds"
+        self.assertEqual(result.issues, [{
+            "path": "shots.0.narration",
+            "code": "narration_too_fast",
+            "message": expected_message,
+        }])
+        self.assertIn(expected_message, build_repair_message(result.issues))
+
     def test_valid_storyboard(self):
         raw = json.dumps(BICYCLE, ensure_ascii=False)
         result = validate_storyboard(raw, TARGET_SECONDS)
