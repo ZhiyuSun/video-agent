@@ -30,6 +30,24 @@ class StoryboardValidationTest(unittest.TestCase):
     def test_invalid_json(self):
         self.assert_invalid('{"title":', [("$", "json_invalid")])
 
+    def test_json_fences_must_wrap_the_entire_response(self):
+        raw = json.dumps(BICYCLE, ensure_ascii=False)
+        fenced = f"```json\n{raw}\n```"
+        for response in (
+            f"以下是分镜：\n{fenced}",
+            f"{fenced}\n{fenced}",
+            f"```json\n{raw}",
+        ):
+            with self.subTest(response=response):
+                self.assert_invalid(response, [("$", "json_invalid")])
+
+    def test_fenced_json_still_checks_business_rules(self):
+        raw = json.dumps(dict(BICYCLE, total_seconds=TARGET_SECONDS + 1))
+        self.assert_invalid(
+            f"```json\r\n{raw}\r\n```",
+            [("total_seconds", "duration_mismatch")],
+        )
+
     def test_field_errors(self):
         payload = deepcopy(BICYCLE)
         del payload["title"]
