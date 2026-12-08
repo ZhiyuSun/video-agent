@@ -18,18 +18,35 @@ class Message(TypedDict):
 
 ModelCall = Callable[[list[Message]], str]
 
+MAX_REPAIR_OUTPUT_CHARS = 2000
+MAX_ATTEMPT_PREVIEW_CHARS = 500
+MAX_REPORTED_ISSUES = 8
+MAX_ISSUE_TEXT_CHARS = 200
+OMISSION_MARKER = "\n[中间内容已省略]\n"
+
 
 @dataclass
 class RepairAttempt:
     attempt: int
-    raw_output: str
+    output_preview: str
+    output_length: int
     issues: list[ValidationIssue]
+    issue_count: int
 
 
 class StoryboardGenerationError(RuntimeError):
     def __init__(self, attempts: list[RepairAttempt]):
         super().__init__(f"调用模型 {len(attempts)} 次后，分镜仍未通过校验")
         self.attempts = attempts
+
+
+def _preview(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+
+    remaining = limit - len(OMISSION_MARKER)
+    head = remaining // 2
+    return text[:head] + OMISSION_MARKER + text[-(remaining - head):]
 
 
 def generate_storyboard(
@@ -69,13 +86,34 @@ def generate_storyboard(
             assert validation.storyboard is not None
             return validation.storyboard
 
-        attempts.append(RepairAttempt(attempt, raw_output, validation.issues))
+        issues = [
+            {
+                "path": _preview(issue["path"], MAX_ISSUE_TEXT_CHARS),
+                "code": issue["code"],
+                "message": _preview(issue["message"], MAX_ISSUE_TEXT_CHARS),
+            }
+            for issue in validation.issues[:MAX_REPORTED_ISSUES]
+        ]
+        issue_count = len(validation.issues)
+        attempts.append(
+            RepairAttempt(
+                attempt=attempt,
+                output_preview=_preview(raw_output, MAX_ATTEMPT_PREVIEW_CHARS),
+                output_length=len(raw_output),
+                issues=issues,
+                issue_count=issue_count,
+            )
+        )
         if attempt == max_calls:
             break
 
+        repair_message = build_repair_message(issues)
+        if issue_count > len(issues):
+            repair_message += f"\n仅列出 {issue_count} 条错误中的前 {len(issues)} 条，请检查整份分镜。"
+
         messages.extend([
-            {"role": "assistant", "content": raw_output},
-            {"role": "user", "content": build_repair_message(validation.issues)},
+            {"role": "assistant", "content": _preview(raw_output, MAX_REPAIR_OUTPUT_CHARS)},
+            {"role": "user", "content": repair_message},
         ])
 
     raise StoryboardGenerationError(attempts)

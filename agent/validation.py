@@ -23,13 +23,13 @@ class StoryboardValidation:
 
 def _unwrap_json_fence(raw: str) -> str:
     stripped = raw.strip()
-    if not stripped.startswith("```json"):
+    if not stripped.startswith("```"):
         return raw
 
     lines = stripped.split("\n")
     if (
         len(lines) >= 3
-        and lines[0].rstrip(" \t\r") == "```json"
+        and lines[0].rstrip(" \t\r") in ("```", "```json")
         and lines[-1].lstrip(" \t") == "```"
         and not any(line.lstrip(" \t").startswith("```") for line in lines[1:-1])
     ):

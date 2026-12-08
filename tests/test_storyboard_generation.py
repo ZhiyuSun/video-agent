@@ -32,7 +32,7 @@ class StoryboardGenerationTest(unittest.TestCase):
         self.assertIn(f"{TARGET_SECONDS} 秒", messages[1]["content"])
 
     def test_repairs_after_first_failure(self):
-        original_output = INVALID_RAW + " " * 2100
+        original_output = INVALID_RAW
         call_model = Mock(side_effect=[original_output, VALID_RAW])
 
         result = generate_storyboard(TOPIC, TARGET_SECONDS, call_model)
@@ -61,11 +61,44 @@ class StoryboardGenerationTest(unittest.TestCase):
         self.assertEqual(call_model.call_count, 3)
         attempts = caught.exception.attempts
         self.assertEqual([attempt.attempt for attempt in attempts], [1, 2, 3])
-        self.assertEqual([attempt.raw_output for attempt in attempts], outputs)
+        self.assertEqual([attempt.output_preview for attempt in attempts], outputs)
         self.assertEqual(
             [attempt.issues for attempt in attempts],
             [validate_storyboard(raw, TARGET_SECONDS).issues for raw in outputs],
         )
+
+    def test_long_output_has_separate_limits_for_repair_and_attempt(self):
+        raw = INVALID_RAW + "中" * 100_000 + "输出结尾"
+        call_model = Mock(side_effect=[raw, INVALID_RAW])
+
+        with self.assertRaises(StoryboardGenerationError) as caught:
+            generate_storyboard(TOPIC, TARGET_SECONDS, call_model, max_repairs=1)
+
+        assistant_content = call_model.call_args.args[0][-2]["content"]
+        attempt = caught.exception.attempts[0]
+        self.assertEqual(attempt.output_length, len(raw))
+        self.assertEqual(len(assistant_content), 2000)
+        self.assertEqual(len(attempt.output_preview), 500)
+        for preview in (assistant_content, attempt.output_preview):
+            self.assertTrue(preview.startswith(INVALID_RAW))
+            self.assertTrue(preview.endswith("输出结尾"))
+            self.assertIn("[中间内容已省略]", preview)
+
+    def test_long_paths_and_many_issues_do_not_expand_repair_history(self):
+        extra_fields = {f"extra_{index}_" + "字" * 1000: True for index in range(12)}
+        raw = json.dumps({**BICYCLE, **extra_fields}, ensure_ascii=False)
+        call_model = Mock(side_effect=[raw, INVALID_RAW])
+
+        with self.assertRaises(StoryboardGenerationError) as caught:
+            generate_storyboard(TOPIC, TARGET_SECONDS, call_model, max_repairs=1)
+
+        attempt = caught.exception.attempts[0]
+        self.assertEqual(attempt.issue_count, 12)
+        self.assertEqual(len(attempt.issues), 8)
+        self.assertTrue(all(len(issue["path"]) <= 200 for issue in attempt.issues))
+        repair_message = call_model.call_args.args[0][-1]["content"]
+        self.assertIn("仅列出 12 条错误中的前 8 条", repair_message)
+        self.assertNotIn("字" * 1000, repair_message)
 
     def test_zero_repairs_still_calls_model_once(self):
         call_model = Mock(return_value=INVALID_RAW)
@@ -77,12 +110,14 @@ class StoryboardGenerationTest(unittest.TestCase):
         self.assertEqual(len(caught.exception.attempts), 1)
 
     def test_fenced_json_needs_no_repair(self):
-        call_model = Mock(return_value=f" \n```json\n{VALID_RAW}\n```\n ")
+        for language in ("json", ""):
+            with self.subTest(language=language):
+                call_model = Mock(return_value=f" \n```{language}\n{VALID_RAW}\n```\n ")
 
-        result = generate_storyboard(TOPIC, TARGET_SECONDS, call_model)
+                result = generate_storyboard(TOPIC, TARGET_SECONDS, call_model)
 
-        self.assertEqual(result.model_dump(), BICYCLE)
-        call_model.assert_called_once()
+                self.assertEqual(result.model_dump(), BICYCLE)
+                call_model.assert_called_once()
 
     def test_invalid_target_does_not_call_model(self):
         call_model = Mock()

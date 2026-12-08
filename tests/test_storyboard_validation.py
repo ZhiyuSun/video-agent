@@ -37,6 +37,7 @@ class StoryboardValidationTest(unittest.TestCase):
             f"以下是分镜：\n{fenced}",
             f"{fenced}\n{fenced}",
             f"```json\n{raw}",
+            f"```python\n{raw}\n```",
         ):
             with self.subTest(response=response):
                 self.assert_invalid(response, [("$", "json_invalid")])
