@@ -37,13 +37,19 @@ export LLM_MODEL=...
 
 也可以将这三个变量写进本地 `.env`，用 `set -a; . ./.env; set +a` 导入当前 shell。以 DeepSeek 为例，`LLM_BASE_URL` 为 `https://api.deepseek.com`，`LLM_MODEL` 为 `deepseek-flash`。
 
-DeepSeek 沿用默认思考模式和文本输出，由 agent 校验分镜 JSON 和旁白时长。
+DeepSeek 默认沿用服务端的思考设置。如需指定，可以加 `--thinking enabled` 或 `--thinking disabled`。输出由 agent 校验分镜 JSON 和旁白时长。
 
 ```bash
 python cli.py "为什么自行车骑起来不会倒？" --seconds 20
 ```
 
-成功时输出 `runs/<时间戳>/storyboard.json` 的路径。分镜经过修复仍未通过校验时，写入 `attempts.json` 并退出 1。
+每次分镜生成都会在 `runs/<时间戳>/run.json` 记录结果、主题、目标时长、模型、思考请求参数、UTC 开始时间、总耗时及按轮次排列的模型调用耗时。`request_parameters.thinking` 为 `null` 表示请求沿用服务端默认设置。耗时单位为秒，失败的模型调用也计入轮数。
+
+每次运行都写入 `attempts.json`，保留各轮的校验失败记录。首轮通过时是空数组。
+
+- `success` 额外写入 `storyboard.json`。
+- `repair_exhausted` 在 `run.json` 记录最后一轮的错误码，并退出 1。
+- `model_call_failed` 在 `run.json` 记录错误类型，并退出 1。
 
 ## 状态
 

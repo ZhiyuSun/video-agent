@@ -3,7 +3,7 @@
 import json
 from dataclasses import dataclass
 
-from llm_types import Message, ModelCall
+from llm_types import Message, ModelCall, ModelCallError
 from schemas import Storyboard, is_valid_target_seconds
 
 from .repair import build_repair_message
@@ -24,11 +24,27 @@ class RepairAttempt:
     output_length: int
     issues: list[ValidationIssue]
     issue_count: int
+    error_codes: list[str]
+
+
+@dataclass
+class StoryboardGenerationResult:
+    storyboard: Storyboard
+    attempts: list[RepairAttempt]
 
 
 class StoryboardGenerationError(RuntimeError):
     def __init__(self, attempts: list[RepairAttempt]):
         super().__init__(f"调用模型 {len(attempts)} 次后，分镜仍未通过校验")
+        self.attempts = attempts
+
+
+class StoryboardModelCallError(ModelCallError):
+    """模型调用中断时保留之前各轮的校验记录。"""
+
+    def __init__(self, model_error: ModelCallError, attempts: list[RepairAttempt]):
+        super().__init__(str(model_error))
+        self.model_error = model_error
         self.attempts = attempts
 
 
@@ -47,6 +63,16 @@ def generate_storyboard(
     call_model: ModelCall,
     max_repairs: int = 2,
 ) -> Storyboard:
+    """生成分镜，供只需要最终成品的调用方使用。"""
+    return generate_storyboard_with_attempts(topic, target_seconds, call_model, max_repairs).storyboard
+
+
+def generate_storyboard_with_attempts(
+    topic: str,
+    target_seconds: int,
+    call_model: ModelCall,
+    max_repairs: int = 2,
+) -> StoryboardGenerationResult:
     """调用模型生成分镜。max_repairs 只计算首次调用后的修复轮数。"""
     if not is_valid_target_seconds(target_seconds):
         raise TypeError("target_seconds 必须是正整数")
@@ -72,11 +98,14 @@ def generate_storyboard(
     max_calls = max_repairs + 1
 
     for attempt in range(1, max_calls + 1):
-        raw_output = call_model([message.copy() for message in messages])
+        try:
+            raw_output = call_model([message.copy() for message in messages])
+        except ModelCallError as exc:
+            raise StoryboardModelCallError(exc, attempts) from exc
         validation = validate_storyboard(raw_output, target_seconds)
         if validation.valid:
             assert validation.storyboard is not None
-            return validation.storyboard
+            return StoryboardGenerationResult(validation.storyboard, attempts)
 
         issues = [
             {
@@ -94,6 +123,8 @@ def generate_storyboard(
                 output_length=len(raw_output),
                 issues=issues,
                 issue_count=issue_count,
+                # 详细信息有条数上限，错误码仍保留完整集合供实验分析。
+                error_codes=list(dict.fromkeys(issue["code"] for issue in validation.issues)),
             )
         )
         if attempt == max_calls:

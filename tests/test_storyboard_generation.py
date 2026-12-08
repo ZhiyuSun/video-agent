@@ -10,6 +10,8 @@ from agent import (
     generate_storyboard,
     validate_storyboard,
 )
+from agent.generation import StoryboardModelCallError
+from llm_types import ModelCallError
 from tests.storyboard_self_check import BICYCLE, TARGET_SECONDS
 
 
@@ -66,6 +68,21 @@ class StoryboardGenerationTest(unittest.TestCase):
             [attempt.issues for attempt in attempts],
             [validate_storyboard(raw, TARGET_SECONDS).issues for raw in outputs],
         )
+
+    def test_second_call_error_keeps_the_first_validation_attempt(self):
+        model_error = ModelCallError("请求超时")
+        call_model = Mock(side_effect=[INVALID_RAW, model_error])
+
+        with self.assertRaises(StoryboardModelCallError) as caught:
+            generate_storyboard(TOPIC, TARGET_SECONDS, call_model)
+
+        self.assertEqual(call_model.call_count, 2)
+        self.assertIs(caught.exception.model_error, model_error)
+        attempts = caught.exception.attempts
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(attempts[0].attempt, 1)
+        self.assertEqual(attempts[0].output_preview, INVALID_RAW)
+        self.assertEqual([issue["code"] for issue in attempts[0].issues], ["json_invalid"])
 
     def test_long_output_has_separate_limits_for_repair_and_attempt(self):
         raw = INVALID_RAW + "中" * 100_000 + "输出结尾"
