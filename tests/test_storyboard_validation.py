@@ -3,6 +3,8 @@
 import json
 import unittest
 from copy import deepcopy
+from decimal import Decimal
+from unittest.mock import patch
 
 from agent import build_repair_message, validate_storyboard
 from schemas import Storyboard
@@ -88,6 +90,16 @@ class StoryboardValidationTest(unittest.TestCase):
             "message": expected_message,
         }])
         self.assertIn(expected_message, build_repair_message(result.issues))
+
+    def test_decimal_rate_does_not_lose_a_character_to_binary_rounding(self):
+        shot = {"shot": 1, "seconds": 10, "visual": "自行车转弯", "narration": "字" * 43}
+        payload = {"title": "自行车", "total_seconds": 10, "shots": [shot]}
+
+        with patch("schemas.MAX_NARRATION_RATE", Decimal("4.3")):
+            self.assertTrue(validate_storyboard(json.dumps(payload), 10).valid)
+            shot["narration"] += "。"
+            result = validate_storyboard(json.dumps(payload), 10)
+        self.assertIn("最多 43 字（含标点），当前 44 字，需删 1 字", result.issues[0]["message"])
 
     def test_valid_storyboard(self):
         raw = json.dumps(BICYCLE, ensure_ascii=False)

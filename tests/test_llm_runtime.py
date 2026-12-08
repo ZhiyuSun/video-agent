@@ -1,5 +1,6 @@
 """通过模拟 HTTP 响应验证模型调用的错误边界。"""
 
+import json
 import os
 import unittest
 from functools import partial
@@ -9,7 +10,7 @@ import httpx
 from openai import OpenAI
 
 from llm_types import Message
-from runtime.llm import ModelCallError, call_model
+from runtime.llm import ModelCallError, OpenAIChatModel, call_model
 
 
 CONFIG = {
@@ -21,10 +22,15 @@ MESSAGES: list[Message] = [{"role": "user", "content": "写一份分镜"}]
 
 
 class LLMRuntimeTest(unittest.TestCase):
-    def call_with_response(self, status_code: int, body: dict) -> str:
+    def call_with_response(self, status_code: int, body: dict, *, thinking=None) -> str:
         def respond(request: httpx.Request) -> httpx.Response:
             self.assertEqual(request.method, "POST")
             self.assertEqual(request.url.path, "/chat/completions")
+            payload = json.loads(request.content)
+            if thinking is None:
+                self.assertNotIn("thinking", payload)
+            else:
+                self.assertEqual(payload["thinking"], {"type": thinking})
             return httpx.Response(status_code, json=body)
 
         with httpx.Client(transport=httpx.MockTransport(respond)) as http_client:
@@ -33,7 +39,14 @@ class LLMRuntimeTest(unittest.TestCase):
                 patch("runtime.llm.OpenAI", side_effect=partial(OpenAI, http_client=http_client)),
                 patch.dict(os.environ, CONFIG, clear=True),
             ):
-                return call_model(MESSAGES)
+                model = call_model if thinking is None else OpenAIChatModel(thinking=thinking)
+                return model(MESSAGES)
+
+    def test_sends_explicit_thinking_setting(self):
+        choice = {"finish_reason": "stop", "message": {"role": "assistant", "content": "{}"}}
+        for thinking in ("enabled", "disabled"):
+            with self.subTest(thinking=thinking):
+                self.assertEqual(self.call_with_response(200, {"choices": [choice]}, thinking=thinking), "{}")
 
     def test_missing_environment_variable_fails_before_creating_client(self):
         for missing in CONFIG:

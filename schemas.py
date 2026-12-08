@@ -1,5 +1,6 @@
 """分镜的数据结构和校验规则。"""
 
+from decimal import Decimal
 from typing import Annotated
 
 from pydantic import (
@@ -15,7 +16,7 @@ from pydantic_core import InitErrorDetails, PydanticCustomError
 
 
 NonEmptyText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-MAX_NARRATION_RATE = 4.5
+MAX_NARRATION_RATE = Decimal("4.5")
 
 
 def is_valid_target_seconds(target_seconds: object) -> bool:

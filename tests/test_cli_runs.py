@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from copy import deepcopy
 from io import StringIO
 from itertools import count
 from pathlib import Path
@@ -33,8 +34,8 @@ class CLIRunTest(unittest.TestCase):
         self.addCleanup(os.chdir, Path.cwd())
         os.chdir(directory.name)
 
-    def run_cli(self, config, topic=TOPIC):
-        args = ["cli.py", topic, "--seconds", str(TARGET_SECONDS)]
+    def run_cli(self, config, topic=TOPIC, *, extra_args=()):
+        args = ["cli.py", topic, "--seconds", str(TARGET_SECONDS), *extra_args]
         with (
             patch.dict(os.environ, config, clear=True),
             patch.object(sys, "argv", args),
@@ -57,14 +58,30 @@ class CLIRunTest(unittest.TestCase):
         self.assertEqual(run["round_durations_seconds"], [1.0] * rounds)
 
     def test_success_records_first_failure_and_successful_call_timing(self):
-        with patch.object(OpenAIChatModel, "__call__", side_effect=[INVALID_REPLY, json.dumps(BICYCLE)]):
-            exit_code, run_dir, run = self.run_cli(CONFIG)
+        too_fast = deepcopy(BICYCLE)
+        too_fast["shots"][0]["narration"] *= 2
+        outputs = [json.dumps(too_fast), json.dumps(BICYCLE)]
+        with patch.object(OpenAIChatModel, "__call__", side_effect=outputs):
+            exit_code, run_dir, run = self.run_cli(CONFIG, extra_args=("--thinking", "disabled"))
 
         self.assertEqual(exit_code, 0)
         self.assertEqual(run["topic"], TOPIC)
         self.assert_run(run, "success", 2)
         self.assertNotIn("error_type", run)
+        self.assertEqual(run["request_parameters"], {"thinking": {"type": "disabled"}})
         self.assertEqual(json.loads((run_dir / "storyboard.json").read_text(encoding="utf-8")), BICYCLE)
+        attempts = json.loads((run_dir / "attempts.json").read_text(encoding="utf-8"))
+        self.assertEqual([attempt["attempt"] for attempt in attempts], [1])
+        self.assertEqual(attempts[0]["error_codes"], ["narration_too_fast"])
+
+    def test_first_call_success_writes_empty_attempts(self):
+        with patch.object(OpenAIChatModel, "__call__", return_value=json.dumps(BICYCLE)):
+            exit_code, run_dir, run = self.run_cli(CONFIG)
+
+        self.assertEqual(exit_code, 0)
+        self.assert_run(run, "success", 1)
+        self.assertEqual(run["request_parameters"], {"thinking": None})
+        self.assertEqual(json.loads((run_dir / "attempts.json").read_text(encoding="utf-8")), [])
 
     def test_repair_exhausted_writes_attempts_and_run(self):
         with patch.object(OpenAIChatModel, "__call__", return_value=INVALID_REPLY):
@@ -72,7 +89,7 @@ class CLIRunTest(unittest.TestCase):
 
         self.assertEqual(exit_code, 1)
         self.assert_run(run, "repair_exhausted", 3)
-        self.assertEqual(run["error_type"], "StoryboardGenerationError")
+        self.assertEqual(run["last_round_error_codes"], ["json_invalid"])
         attempts = json.loads((run_dir / "attempts.json").read_text(encoding="utf-8"))
         self.assertEqual([attempt["attempt"] for attempt in attempts], [1, 2, 3])
 
