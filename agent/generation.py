@@ -1,12 +1,12 @@
 """生成分镜，并在模型输出未通过校验时请求修复。"""
 
-import json
 from dataclasses import dataclass
 
 from llm_types import Message, ModelCall, ModelCallError
 from schemas import Storyboard, is_valid_target_seconds
 
 from .repair import build_repair_message
+from .storyboard_prompt import RenderedStoryboardPrompt, render_storyboard_prompt
 from .validation import ValidationIssue, validate_storyboard
 
 
@@ -31,21 +31,29 @@ class RepairAttempt:
 class StoryboardGenerationResult:
     storyboard: Storyboard
     attempts: list[RepairAttempt]
+    prompt: RenderedStoryboardPrompt
 
 
 class StoryboardGenerationError(RuntimeError):
-    def __init__(self, attempts: list[RepairAttempt]):
+    def __init__(self, attempts: list[RepairAttempt], prompt: RenderedStoryboardPrompt):
         super().__init__(f"调用模型 {len(attempts)} 次后，分镜仍未通过校验")
         self.attempts = attempts
+        self.prompt = prompt
 
 
 class StoryboardModelCallError(ModelCallError):
     """模型调用中断时保留之前各轮的校验记录。"""
 
-    def __init__(self, model_error: ModelCallError, attempts: list[RepairAttempt]):
+    def __init__(
+        self,
+        model_error: ModelCallError,
+        attempts: list[RepairAttempt],
+        prompt: RenderedStoryboardPrompt,
+    ):
         super().__init__(str(model_error))
         self.model_error = model_error
         self.attempts = attempts
+        self.prompt = prompt
 
 
 def _preview(text: str, limit: int) -> str:
@@ -79,21 +87,8 @@ def generate_storyboard_with_attempts(
     if type(max_repairs) is not int or max_repairs < 0:
         raise ValueError("max_repairs 必须是非负整数")
 
-    schema_json = json.dumps(Storyboard.model_json_schema(), ensure_ascii=False)
-    messages: list[Message] = [
-        {
-            "role": "system",
-            "content": (
-                "根据用户指定的主题和目标时长编写视频分镜。"
-                "只返回符合下列 JSON Schema 的完整 JSON 对象，不要添加解释或代码围栏。\n"
-                f"{schema_json}"
-            ),
-        },
-        {
-            "role": "user",
-            "content": f"主题：{topic}\n目标时长：{target_seconds} 秒",
-        },
-    ]
+    prompt = render_storyboard_prompt(topic, target_seconds)
+    messages: list[Message] = [prompt.system, prompt.user]
     attempts: list[RepairAttempt] = []
     max_calls = max_repairs + 1
 
@@ -101,11 +96,11 @@ def generate_storyboard_with_attempts(
         try:
             raw_output = call_model([message.copy() for message in messages])
         except ModelCallError as exc:
-            raise StoryboardModelCallError(exc, attempts) from exc
+            raise StoryboardModelCallError(exc, attempts, prompt) from exc
         validation = validate_storyboard(raw_output, target_seconds)
         if validation.valid:
             assert validation.storyboard is not None
-            return StoryboardGenerationResult(validation.storyboard, attempts)
+            return StoryboardGenerationResult(validation.storyboard, attempts, prompt)
 
         issues = [
             {
@@ -139,4 +134,4 @@ def generate_storyboard_with_attempts(
             {"role": "user", "content": repair_message},
         ])
 
-    raise StoryboardGenerationError(attempts)
+    raise StoryboardGenerationError(attempts, prompt)

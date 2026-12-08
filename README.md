@@ -13,6 +13,7 @@
 | `llm_types.py` | Agent 与 runtime 共用的模型调用契约 |
 | `tools/` | 外部能力：TTS、图片生成、ffmpeg 合成 |
 | `schemas.py` | 结构化输出的数据契约（Pydantic） |
+| `prompts/storyboard/` | 首轮分镜提示词的版本化模板 |
 | `docs/design/` | 设计说明与取舍记录 |
 | `tests/` | 使用固定样例的本地单元测试与分镜自检 |
 | `evals/` | 真实模型输出的质量评测 |
@@ -44,6 +45,8 @@ python cli.py "为什么自行车骑起来不会倒？" --seconds 20
 ```
 
 每次分镜生成都会在 `runs/<时间戳>/run.json` 记录结果、主题、目标时长、模型、思考请求参数、UTC 开始时间、总耗时及按轮次排列的模型调用耗时。`request_parameters.thinking` 为 `null` 表示请求沿用服务端默认设置。耗时单位为秒，失败的模型调用也计入轮数。
+
+`prompt_version` 取首轮分镜模板去掉扩展名后的文件名（如 `v1`）。`prompt_fingerprint` 是首轮 system 和 user 消息按顺序序列化为紧凑 UTF-8 JSON 后的 SHA-256 十六进制值。
 
 每次运行都写入 `attempts.json`，保留各轮的校验失败记录。首轮通过时是空数组。
 
