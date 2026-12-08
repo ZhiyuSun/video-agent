@@ -65,18 +65,22 @@ def main() -> int:
             status = "repair_exhausted"
             last_round_error_codes = exc.attempts[-1].error_codes
         attempts = exc.attempts
+        prompt = exc.prompt
         print(model.redact(str(exc)), file=sys.stderr)
         exit_code = 1
     else:
         status = "success"
         storyboard = result.storyboard
         attempts = result.attempts
+        prompt = result.prompt
         exit_code = 0
 
     run = {
         "status": status,
         "topic": args.topic,
         "target_seconds": args.seconds,
+        "prompt_version": prompt.version,
+        "prompt_fingerprint": prompt.fingerprint,
         "model": model.model,
         "request_parameters": model.request_parameters,
         "started_at": started_at.isoformat(),

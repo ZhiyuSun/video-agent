@@ -23,6 +23,12 @@ def is_valid_target_seconds(target_seconds: object) -> bool:
     return type(target_seconds) is int and target_seconds > 0
 
 
+def max_narration_chars(seconds: int) -> int:
+    """按时长计算旁白字符上限，向下取整。"""
+    numerator, denominator = MAX_NARRATION_RATE.as_integer_ratio()
+    return seconds * numerator // denominator
+
+
 class Shot(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -76,11 +82,10 @@ class Storyboard(BaseModel):
                 "input": self.total_seconds,
             })
 
-        rate_numerator, rate_denominator = MAX_NARRATION_RATE.as_integer_ratio()
         for index, shot in enumerate(self.shots):
-            # 字段校验已去掉首尾空白，整数除法把本镜可用字数向下取整。
+            # 字段校验已去掉首尾空白。
             narration_length = len(shot.narration)
-            max_chars = shot.seconds * rate_numerator // rate_denominator
+            max_chars = max_narration_chars(shot.seconds)
             if narration_length > max_chars:
                 errors.append({
                     "type": PydanticCustomError(

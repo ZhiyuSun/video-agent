@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
+from hashlib import sha256
 from io import StringIO
 from itertools import count
 from pathlib import Path
@@ -52,6 +53,8 @@ class CLIRunTest(unittest.TestCase):
         self.assertEqual(run["status"], status)
         self.assertEqual(run["target_seconds"], TARGET_SECONDS)
         self.assertEqual(run["model"], model)
+        self.assertEqual(run["prompt_version"], "v1")
+        self.assertRegex(run["prompt_fingerprint"], r"^[0-9a-f]{64}$")
         self.assertTrue(run["started_at"].endswith("+00:00"))
         self.assertEqual(run["duration_seconds"], 2 * rounds + 1)
         self.assertEqual(run["round_count"], rounds)
@@ -61,12 +64,15 @@ class CLIRunTest(unittest.TestCase):
         too_fast = deepcopy(BICYCLE)
         too_fast["shots"][0]["narration"] *= 2
         outputs = [json.dumps(too_fast), json.dumps(BICYCLE)]
-        with patch.object(OpenAIChatModel, "__call__", side_effect=outputs):
+        with patch.object(OpenAIChatModel, "__call__", side_effect=outputs) as call_model:
             exit_code, run_dir, run = self.run_cli(CONFIG, extra_args=("--thinking", "disabled"))
 
         self.assertEqual(exit_code, 0)
         self.assertEqual(run["topic"], TOPIC)
         self.assert_run(run, "success", 2)
+        first_messages = call_model.call_args_list[0].args[0]
+        serialized = json.dumps(first_messages, ensure_ascii=False, separators=(",", ":"))
+        self.assertEqual(run["prompt_fingerprint"], sha256(serialized.encode("utf-8")).hexdigest())
         self.assertNotIn("error_type", run)
         self.assertEqual(run["request_parameters"], {"thinking": {"type": "disabled"}})
         self.assertEqual(json.loads((run_dir / "storyboard.json").read_text(encoding="utf-8")), BICYCLE)
