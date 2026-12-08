@@ -21,13 +21,29 @@ class StoryboardValidation:
     issues: list[ValidationIssue] = field(default_factory=list)
 
 
+def _unwrap_json_fence(raw: str) -> str:
+    stripped = raw.strip()
+    if not stripped.startswith("```"):
+        return raw
+
+    lines = stripped.split("\n")
+    if (
+        len(lines) >= 3
+        and lines[0].rstrip(" \t\r") in ("```", "```json")
+        and lines[-1].lstrip(" \t") == "```"
+        and not any(line.lstrip(" \t").startswith("```") for line in lines[1:-1])
+    ):
+        return "\n".join(lines[1:-1])
+    return raw
+
+
 def validate_storyboard(raw: str, target_seconds: int) -> StoryboardValidation:
     if not is_valid_target_seconds(target_seconds):
         raise TypeError("target_seconds 必须是正整数")
 
     try:
         storyboard = Storyboard.model_validate_json(
-            raw, context={"target_seconds": target_seconds}
+            _unwrap_json_fence(raw), context={"target_seconds": target_seconds}
         )
     except ValidationError as error:
         issues: list[ValidationIssue] = [
