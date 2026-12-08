@@ -4,6 +4,7 @@ from typing import Annotated
 
 from pydantic import (
     BaseModel,
+    ConfigDict,
     Field,
     StringConstraints,
     ValidationError,
@@ -18,22 +19,40 @@ MAX_NARRATION_RATE = 4.5
 
 
 class Shot(BaseModel):
-    shot: int = Field(strict=True)
-    narration: NonEmptyText
-    visual: NonEmptyText
-    seconds: int = Field(strict=True, gt=0)
+    model_config = ConfigDict(extra="forbid")
+
+    shot: int = Field(strict=True, description="镜头编号，按播放顺序从 1 开始连续递增。")
+    narration: NonEmptyText = Field(
+        description=f"本镜实际朗读的旁白，不能为空。每秒最多 {MAX_NARRATION_RATE} 个字符，含标点。",
+    )
+    visual: NonEmptyText = Field(description="本镜的画面描述，写明可见的主体、动作或场景。")
+    seconds: int = Field(strict=True, gt=0, description="本镜的播放时长，单位为秒，必须是正整数。")
 
 
 class Storyboard(BaseModel):
-    title: str
-    shots: list[Shot]
-    total_seconds: int = Field(strict=True)
+    model_config = ConfigDict(extra="forbid")
+
+    title: NonEmptyText = Field(description="视频标题，概括用户指定的主题，不能为空。")
+    shots: list[Shot] = Field(min_length=1, description="按播放顺序排列的分镜，至少包含一镜。")
+    total_seconds: int = Field(
+        strict=True,
+        gt=0,
+        description="视频总时长，单位为秒，必须等于用户指定的目标时长及各镜时长之和。",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_target_seconds(cls, data: object, info: ValidationInfo) -> object:
+        context = info.context if isinstance(info.context, dict) else {}
+        target_seconds = context.get("target_seconds")
+        if type(target_seconds) is not int or target_seconds <= 0:
+            # 调用方配置错误应直接冒泡，修复循环只捕获 ValidationError。
+            raise TypeError("调用方必须通过 context['target_seconds'] 提供正整数目标时长")
+        return data
 
     @model_validator(mode="after")
     def validate_business_rules(self, info: ValidationInfo) -> "Storyboard":
-        # 调用方可通过 context 传入目标时长，默认以声明的总时长为准。
-        context = info.context if isinstance(info.context, dict) else {}
-        target_seconds = context.get("target_seconds", self.total_seconds)
+        target_seconds = info.context["target_seconds"]
         actual_seconds = sum(shot.seconds for shot in self.shots)
         errors: list[InitErrorDetails] = []
 
