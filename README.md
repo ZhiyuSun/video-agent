@@ -20,6 +20,12 @@
 
 ## 配置
 
+安装依赖：
+
+```bash
+python -m pip install -r requirements.txt
+```
+
 LLM 走 OpenAI 兼容接口，通过环境变量配置：
 
 ```bash
@@ -27,6 +33,16 @@ export LLM_BASE_URL=...
 export LLM_API_KEY=...
 export LLM_MODEL=...
 ```
+
+也可以将这三个变量写进本地 `.env`，用 `set -a; . ./.env; set +a` 导入当前 shell。以 DeepSeek 为例，`LLM_BASE_URL` 为 `https://api.deepseek.com`，`LLM_MODEL` 为 `deepseek-flash`。
+
+DeepSeek 沿用默认思考模式和文本输出，由 agent 校验分镜 JSON 和旁白时长。
+
+```bash
+python cli.py "为什么自行车骑起来不会倒？" --seconds 20
+```
+
+成功时输出 `runs/<时间戳>/storyboard.json` 的路径。分镜经过修复仍未通过校验时，写入 `attempts.json` 并退出 1。
 
 ## 状态
 

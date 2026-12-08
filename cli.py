@@ -20,9 +20,11 @@ def main() -> int:
     if not is_valid_target_seconds(args.seconds):
         parser.error("--seconds 必须是正整数")
 
+    # 在入口绑定真实模型，agent 的同一个生成函数也能接收测试用的假模型。
     try:
         storyboard = generate_storyboard(args.topic, args.seconds, call_model)
     except StoryboardGenerationError as exc:
+        # 修复次数耗尽时保留 agent 收集的每轮输出预览和校验错误，便于回查。
         filename = "attempts.json"
         payload = json.dumps([asdict(attempt) for attempt in exc.attempts], ensure_ascii=False, indent=2)
         print(str(exc), file=sys.stderr)
