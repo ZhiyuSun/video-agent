@@ -48,7 +48,7 @@ python cli.py "为什么自行车骑起来不会倒？" --seconds 20
 
 `round_transport` 与 `round_durations_seconds` 按轮对应，记录该轮的 `attempt_count`、按尝试顺序排列的 `error_codes`（`null` 代表成功）和累计等待秒数 `wait_seconds`。发送前发现配置有误时，传输尝试数为 0。
 
-每轮最多发起 3 次传输尝试，重试窗口为 60 秒，单次等待最多 8 秒，并支持 `Retry-After`。内容修复轮数独立计算。SDK 保持 `max_retries=0`，由 runtime 统一控制重试，避免嵌套重试放大实际请求次数并使运行记录漏计。
+每轮最多发起 3 次传输尝试，重试窗口为 60 秒，单次等待最多 8 秒。服务端通过 `Retry-After` 或 `retry-after-ms` 指定等待时长时，按该时长等待。如果它超过单次等待上限，或等完已没有剩余时间，直接抛出原错误。内容修复轮数独立计算。SDK 保持 `max_retries=0`，由 runtime 统一控制重试，避免嵌套重试放大实际请求次数并使运行记录漏计。
 
 `prompt_version` 取首轮分镜模板去掉扩展名后的文件名（如 `v1`）。`prompt_fingerprint` 是首轮 system 和 user 消息按顺序序列化为紧凑 UTF-8 JSON 后的 SHA-256 十六进制值。
 

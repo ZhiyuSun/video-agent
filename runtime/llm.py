@@ -14,7 +14,7 @@ from openai import (
 from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
 from openai.types.chat.chat_completion import Choice
 
-from llm_types import Message, ModelCallError as ModelCallError
+from llm_types import Message, ModelCallError as ModelCallError, ModelCallErrorCode
 
 from .retry import TransportAttempts, call_with_retry
 
@@ -24,7 +24,7 @@ _BASE_DELAY = 1.0
 _MAX_DELAY = 8.0
 _TOTAL_DEADLINE = 60.0
 
-_HTTP_ERROR_POLICIES = {
+_HTTP_ERROR_POLICIES: dict[int, tuple[ModelCallErrorCode, bool]] = {
     400: ("invalid_request", False),  # 请求格式或参数有误，需要修改请求。
     401: ("authentication", False),  # 需要更换密钥或修正权限。
     402: ("insufficient_balance", False),  # 需要恢复账户余额。
@@ -97,7 +97,15 @@ def _validate_config(config: dict[str, str]) -> str:
     return base_url
 
 
-def _retry_after_seconds(value: str | None) -> float | None:
+def _retry_after_seconds(value: str | None, *, milliseconds: str | None = None) -> float | None:
+    if milliseconds is not None:
+        try:
+            seconds = float(milliseconds) / 1000
+        except ValueError:
+            pass
+        else:
+            if isfinite(seconds) and seconds >= 0:
+                return seconds
     if value is None:
         return None
     try:
@@ -126,6 +134,7 @@ def _classify_api_error(exc: APIError, redact: Callable[[str], str]) -> ModelCal
         )
     if isinstance(exc, APIStatusError):
         status = exc.status_code
+        code: ModelCallErrorCode
         if status in _HTTP_ERROR_POLICIES:
             code, retryable = _HTTP_ERROR_POLICIES[status]
         elif 500 <= status < 600:
@@ -136,7 +145,11 @@ def _classify_api_error(exc: APIError, redact: Callable[[str], str]) -> ModelCal
         detail = exc.body.get("message") if isinstance(exc.body, dict) else None
         if isinstance(detail, str) and detail.strip():
             message = f"{message}：{redact(detail.strip())}"
-        retry_after = _retry_after_seconds(exc.response.headers.get("Retry-After")) if retryable else None
+        headers = exc.response.headers
+        retry_after = (
+            _retry_after_seconds(headers.get("Retry-After"), milliseconds=headers.get("retry-after-ms"))
+            if retryable else None
+        )
         return ModelCallError(message, code=code, retryable=retryable, status_code=status, retry_after=retry_after)
 
     # 无法确认是暂态故障，直接报告 SDK 异常。

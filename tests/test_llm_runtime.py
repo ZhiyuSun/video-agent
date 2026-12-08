@@ -160,13 +160,37 @@ class LLMRuntimeTest(unittest.TestCase):
             self.assertEqual(model.last_transport.error_codes, ["overloaded"] * 3)
             self.assertEqual(model.last_transport.wait_seconds, 3.0)
 
-    def test_retry_after_is_used_and_capped(self):
-        outputs = [(429, {}, {"Retry-After": "4"}), (503, {}, {"Retry-After": "120"}), chat_response()]
+    def test_retry_after_is_used_within_cap(self):
+        outputs = [(429, {}, {"Retry-After": "4"}), (503, {}, {"Retry-After": "8"}), chat_response()]
         with mock_transport(outputs) as (model, requests, waits):
             self.assertEqual(model(MESSAGES), "{}")
             self.assertEqual(waits, [4.0, 8.0])
             self.assertEqual(model.last_transport.wait_seconds, 12.0)
             self.assertEqual([request.extensions["timeout"]["read"] for request in requests], [60.0, 56.0, 48.0])
+
+    def test_retry_after_over_cap_abandons_retry(self):
+        outputs = [(429, {}, {"Retry-After": "30"}), chat_response()]
+        with mock_transport(outputs) as (model, requests, waits):
+            with self.assertRaises(ModelCallError) as caught:
+                model(MESSAGES)
+            self.assertEqual(caught.exception.code, "rate_limited")
+            self.assertEqual(caught.exception.status_code, 429)
+            self.assertEqual(caught.exception.retry_after, 30.0)
+            self.assertEqual(len(requests), 1)
+            self.assertEqual(waits, [])
+            self.assertEqual(model.last_transport.attempt_count, 1)
+            self.assertEqual(model.last_transport.error_codes, ["rate_limited"])
+            self.assertEqual(model.last_transport.wait_seconds, 0.0)
+
+    def test_retry_after_ms_takes_precedence_and_invalid_value_falls_back(self):
+        for milliseconds, expected_wait in [("2500", 2.5), ("invalid", 4.0)]:
+            headers = {"retry-after-ms": milliseconds, "Retry-After": "4"}
+            with self.subTest(milliseconds=milliseconds), mock_transport(
+                [(429, {}, headers), chat_response()],
+            ) as (model, requests, waits):
+                self.assertEqual(model(MESSAGES), "{}")
+                self.assertEqual(len(requests), 2)
+                self.assertEqual(waits, [expected_wait])
 
     def test_retry_after_http_date(self):
         outputs = [(429, {}, {"Retry-After": "Tue, 08 Dec 2026 00:00:03 GMT"}), chat_response()]

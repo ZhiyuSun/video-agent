@@ -6,7 +6,7 @@ from math import isfinite
 from time import monotonic, sleep as time_sleep
 from typing import TypeVar
 
-from llm_types import ModelCallError
+from llm_types import ModelCallError, ModelCallErrorCode
 
 
 T = TypeVar("T")
@@ -15,7 +15,7 @@ T = TypeVar("T")
 @dataclass
 class TransportAttempts:
     attempt_count: int = 0
-    error_codes: list[str | None] = field(default_factory=list)
+    error_codes: list[ModelCallErrorCode | None] = field(default_factory=list)
     wait_seconds: float = 0.0
 
 
@@ -50,9 +50,9 @@ def call_with_retry(
             if not exc.retryable or attempt == max_attempts:
                 raise
 
-            delay = backoff if exc.retry_after is None else min(exc.retry_after, max_delay)
+            delay = backoff if exc.retry_after is None else exc.retry_after
             before_sleep = clock()
-            if delay >= deadline - before_sleep:
+            if delay > max_delay or delay >= deadline - before_sleep:
                 raise
             if delay > 0:
                 sleep(delay)

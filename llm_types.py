@@ -4,6 +4,22 @@ from collections.abc import Callable
 from typing import Literal, TypedDict
 
 
+ModelCallErrorCode = Literal[
+    "config_missing",
+    "config_invalid",
+    "authentication",
+    "insufficient_balance",
+    "invalid_request",
+    "rate_limited",
+    "overloaded",
+    "timeout",
+    "network",
+    "truncated",
+    "invalid_response",
+    "api_error",
+]
+
+
 class Message(TypedDict):
     role: Literal["system", "user", "assistant"]
     content: str
@@ -16,7 +32,7 @@ class ModelCallError(RuntimeError):
         self,
         message: str,
         *,
-        code: str,
+        code: ModelCallErrorCode,
         retryable: bool,
         status_code: int | None = None,
         retry_after: float | None = None,

@@ -14,7 +14,7 @@ from agent.generation import (
     StoryboardModelCallError,
     generate_storyboard_with_attempts,
 )
-from llm_types import Message
+from llm_types import Message, ModelCallErrorCode
 from runtime.llm import OpenAIChatModel
 from runtime.retry import TransportAttempts
 from schemas import is_valid_target_seconds
@@ -55,7 +55,7 @@ def main() -> int:
             round_durations.append(perf_counter() - round_started)
             round_transport.append(model.last_transport)
 
-    error_type = None
+    error_type: ModelCallErrorCode | None = None
     last_round_error_codes = None
     storyboard = None
     try:
