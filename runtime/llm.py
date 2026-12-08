@@ -1,12 +1,39 @@
 """OpenAI 兼容的 Chat Completions 客户端。"""
 
 import os
+from collections.abc import Callable
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from math import isfinite
+from time import monotonic, sleep
 from typing import Literal, cast
 
-from openai import APIError, APIStatusError, OpenAI
+from openai import (
+    APIConnectionError, APIError, APIResponseValidationError, APIStatusError, APITimeoutError, OpenAI,
+)
 from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
+from openai.types.chat.chat_completion import Choice
 
 from llm_types import Message, ModelCallError as ModelCallError
+
+from .retry import TransportAttempts, call_with_retry
+
+
+_MAX_ATTEMPTS = 3
+_BASE_DELAY = 1.0
+_MAX_DELAY = 8.0
+_TOTAL_DEADLINE = 60.0
+
+_HTTP_ERROR_POLICIES = {
+    400: ("invalid_request", False),  # 请求格式或参数有误，需要修改请求。
+    401: ("authentication", False),  # 需要更换密钥或修正权限。
+    402: ("insufficient_balance", False),  # 需要恢复账户余额。
+    403: ("authentication", False),
+    408: ("timeout", True),  # 请求或网关超时可能是暂时的。
+    422: ("invalid_request", False),
+    429: ("rate_limited", True),  # 等待后速率或并发配额可能恢复。
+    504: ("timeout", True),
+}
 
 
 class OpenAIChatModel:
@@ -19,11 +46,33 @@ class OpenAIChatModel:
         }
         self.model = self._config["LLM_MODEL"] or None
         self.request_parameters = {"thinking": {"type": thinking} if thinking is not None else None}
+        self.last_transport = TransportAttempts()
 
     def __call__(self, messages: list[Message]) -> str:
-        # 使用同一份参数发请求和写运行记录，None 表示沿用服务端默认行为。
+        self.last_transport = TransportAttempts()
+        base_url = _validate_config(self._config)
         extra_body = self.request_parameters if self.request_parameters["thinking"] is not None else None
-        return _complete(messages, self._config, extra_body)
+
+        # 重试统一由 runtime 控制，避免 SDK 重试叠加、绕过预算和日志。
+        with OpenAI(base_url=base_url, api_key=self._config["LLM_API_KEY"], max_retries=0) as client:
+            deadline = monotonic() + _TOTAL_DEADLINE
+
+            def request() -> str:
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise ModelCallError("模型调用已达到传输总时限", code="timeout", retryable=True)
+                return _complete(client, messages, self._config["LLM_MODEL"], extra_body, remaining, self.redact)
+
+            return call_with_retry(
+                request,
+                max_attempts=_MAX_ATTEMPTS,
+                base_delay=_BASE_DELAY,
+                max_delay=_MAX_DELAY,
+                total_deadline=_TOTAL_DEADLINE,
+                sleep=sleep,
+                clock=monotonic,
+                stats=self.last_transport,
+            )
 
     def redact(self, text: str) -> str:
         api_key = self._config["LLM_API_KEY"]
@@ -35,52 +84,102 @@ def call_model(messages: list[Message]) -> str:
     return OpenAIChatModel()(messages)
 
 
-def _complete(messages: list[Message], config: dict[str, str], extra_body: dict[str, object] | None) -> str:
-    # 在调用前校验配置，使 CLI 也能记录第一次调用就失败的运行。
+def _validate_config(config: dict[str, str]) -> str:
     missing = [name for name, value in config.items() if not value]
     if missing:
-        raise ModelCallError(f"缺少环境变量：{', '.join(missing)}")
+        # 配置缺失需要调用方补齐。
+        raise ModelCallError(f"缺少环境变量：{', '.join(missing)}", code="config_missing", retryable=False)
 
     base_url = config["LLM_BASE_URL"].rstrip("/")
     if not base_url.startswith(("https://", "http://")):
-        raise ModelCallError("LLM_BASE_URL 必须是 HTTP 或 HTTPS 接口地址")
+        # 配置无效需要调用方修正地址。
+        raise ModelCallError("LLM_BASE_URL 必须是 HTTP 或 HTTPS 接口地址", code="config_invalid", retryable=False)
+    return base_url
 
-    # 每轮只发一次请求。分镜校验失败时，由 agent 决定是否发起修复轮次。
+
+def _retry_after_seconds(value: str | None) -> float | None:
+    if value is None:
+        return None
     try:
-        with OpenAI(
-            base_url=base_url,
-            api_key=config["LLM_API_KEY"],
-            timeout=60,
-            max_retries=0,
-        ) as client:
-            completion = client.chat.completions.create(
-                model=config["LLM_MODEL"],
-                # 共享的文本消息符合 SDK 的聊天消息格式，cast 只供类型检查。
-                messages=cast("list[ChatCompletionMessageParam]", messages),
-                extra_body=extra_body,
-            )
-    except APIStatusError as exc:
-        error = f"模型接口返回 HTTP {exc.status_code}"
-        # 只取服务端的 message 字段，避免输出整个响应体或回显的密钥。
+        seconds = float(value)
+    except ValueError:
+        try:
+            date = parsedate_to_datetime(value)
+        except (ValueError, OverflowError):
+            return None
+        date = date if date.tzinfo is not None else date.replace(tzinfo=timezone.utc)
+        return max(0.0, (date - datetime.now(timezone.utc)).total_seconds())
+    return seconds if isfinite(seconds) and seconds >= 0 else None
+
+
+def _classify_api_error(exc: APIError, redact: Callable[[str], str]) -> ModelCallError:
+    # SDK 的超时是连接错误的子类。暂时超时允许重试。
+    if isinstance(exc, APITimeoutError):
+        return ModelCallError("模型接口请求超时", code="timeout", retryable=True)
+    # 连接故障可能自行恢复。
+    if isinstance(exc, APIConnectionError):
+        return ModelCallError("模型接口连接失败", code="network", retryable=True)
+    # 结构与客户端契约不符，重复发送同一请求不能可靠解决。
+    if isinstance(exc, APIResponseValidationError):
+        return ModelCallError(
+            "模型接口响应结构异常", code="invalid_response", retryable=False, status_code=exc.status_code,
+        )
+    if isinstance(exc, APIStatusError):
+        status = exc.status_code
+        if status in _HTTP_ERROR_POLICIES:
+            code, retryable = _HTTP_ERROR_POLICIES[status]
+        elif 500 <= status < 600:
+            code, retryable = "overloaded", True  # 服务端故障或繁忙可能缓解。
+        else:
+            code, retryable = "invalid_request", False  # 其余 HTTP 错误无暂态信号。
+        message = f"模型接口返回 HTTP {status}"
         detail = exc.body.get("message") if isinstance(exc.body, dict) else None
         if isinstance(detail, str) and detail.strip():
-            detail = detail.strip().replace(config["LLM_API_KEY"], "[已隐藏]")
-            error = f"{error}：{detail}"
-        raise ModelCallError(error) from None
-    except APIError:
-        raise ModelCallError("模型接口调用失败") from None
+            message = f"{message}：{redact(detail.strip())}"
+        retry_after = _retry_after_seconds(exc.response.headers.get("Retry-After")) if retryable else None
+        return ModelCallError(message, code=code, retryable=retryable, status_code=status, retry_after=retry_after)
 
-    if not isinstance(completion, ChatCompletion) or not completion.choices:
-        raise ModelCallError("模型接口响应缺少 choices[0]")
-    choice = completion.choices[0]
-    if choice.finish_reason == "length":
-        raise ModelCallError("模型输出被长度限制截断（finish_reason=length）")
+    # 无法确认是暂态故障，直接报告 SDK 异常。
+    return ModelCallError("模型接口调用失败", code="api_error", retryable=False)
 
-    message = choice.message
+
+def _complete(
+    client: OpenAI,
+    messages: list[Message],
+    model: str,
+    extra_body: dict[str, object] | None,
+    timeout: float,
+    redact: Callable[[str], str],
+) -> str:
+    try:
+        completion = client.chat.completions.create(
+            model=model,
+            # 共享的文本消息符合 SDK 的聊天消息格式，cast 只供类型检查。
+            messages=cast("list[ChatCompletionMessageParam]", messages),
+            extra_body=extra_body,
+            timeout=timeout,
+        )
+    except APIError as exc:
+        raise _classify_api_error(exc, redact) from None
+
+    choices = getattr(completion, "choices", None)
+    if not isinstance(completion, ChatCompletion) or not isinstance(choices, list) or not choices:
+        raise ModelCallError("模型接口响应缺少 choices[0]", code="invalid_response", retryable=False)
+    choice = choices[0]
+    finish_reason = getattr(choice, "finish_reason", None)
+    if not isinstance(choice, Choice) or not isinstance(finish_reason, str):
+        raise ModelCallError("模型接口响应的 choices[0] 结构异常", code="invalid_response", retryable=False)
+    if finish_reason == "length":
+        # 请求的生成长度预算不变，重复调用无法可靠解决截断。
+        raise ModelCallError("模型输出被长度限制截断（finish_reason=length）", code="truncated", retryable=False)
+
+    message = getattr(choice, "message", None)
     if message is None:
-        raise ModelCallError("模型接口响应缺少 choices[0].message")
-    content = message.content
+        raise ModelCallError("模型接口响应缺少 choices[0].message", code="invalid_response", retryable=False)
+    content = getattr(message, "content", None)
     if not isinstance(content, str):
-        raise ModelCallError("模型接口响应的 choices[0].message.content 必须是字符串")
+        raise ModelCallError(
+            "模型接口响应的 choices[0].message.content 必须是字符串", code="invalid_response", retryable=False,
+        )
     # 空字符串和纯空白交给 agent 校验，并按已有的 JSON 修复流程记录。
     return content

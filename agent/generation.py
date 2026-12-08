@@ -50,7 +50,13 @@ class StoryboardModelCallError(ModelCallError):
         attempts: list[RepairAttempt],
         prompt: RenderedStoryboardPrompt,
     ):
-        super().__init__(str(model_error))
+        super().__init__(
+            str(model_error),
+            code=model_error.code,
+            retryable=model_error.retryable,
+            status_code=model_error.status_code,
+            retry_after=model_error.retry_after,
+        )
         self.model_error = model_error
         self.attempts = attempts
         self.prompt = prompt

@@ -16,6 +16,7 @@ from agent.generation import (
 )
 from llm_types import Message
 from runtime.llm import OpenAIChatModel
+from runtime.retry import TransportAttempts
 from schemas import is_valid_target_seconds
 
 
@@ -43,6 +44,7 @@ def main() -> int:
     started = perf_counter()
     model = OpenAIChatModel(thinking=args.thinking)
     round_durations: list[float] = []
+    round_transport: list[TransportAttempts] = []
 
     def timed_call(messages: list[Message]) -> str:
         round_started = perf_counter()
@@ -51,6 +53,7 @@ def main() -> int:
         finally:
             # 失败的模型调用也占一轮，并记录其耗时。
             round_durations.append(perf_counter() - round_started)
+            round_transport.append(model.last_transport)
 
     error_type = None
     last_round_error_codes = None
@@ -60,7 +63,7 @@ def main() -> int:
     except (StoryboardGenerationError, StoryboardModelCallError) as exc:
         if isinstance(exc, StoryboardModelCallError):
             status = "model_call_failed"
-            error_type = type(exc.model_error).__name__
+            error_type = exc.code
         else:
             status = "repair_exhausted"
             last_round_error_codes = exc.attempts[-1].error_codes
@@ -87,6 +90,7 @@ def main() -> int:
         "duration_seconds": perf_counter() - started,
         "round_count": len(round_durations),
         "round_durations_seconds": round_durations,
+        "round_transport": [asdict(transport) for transport in round_transport],
     }
     if error_type is not None:
         run["error_type"] = error_type

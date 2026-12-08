@@ -70,7 +70,7 @@ class StoryboardGenerationTest(unittest.TestCase):
         )
 
     def test_second_call_error_keeps_the_first_validation_attempt(self):
-        model_error = ModelCallError("请求超时")
+        model_error = ModelCallError("请求超时", code="timeout", retryable=True)
         call_model = Mock(side_effect=[INVALID_RAW, model_error])
 
         with self.assertRaises(StoryboardModelCallError) as caught:
@@ -78,6 +78,8 @@ class StoryboardGenerationTest(unittest.TestCase):
 
         self.assertEqual(call_model.call_count, 2)
         self.assertIs(caught.exception.model_error, model_error)
+        self.assertEqual(caught.exception.code, "timeout")
+        self.assertTrue(caught.exception.retryable)
         attempts = caught.exception.attempts
         self.assertEqual(len(attempts), 1)
         self.assertEqual(attempts[0].attempt, 1)
