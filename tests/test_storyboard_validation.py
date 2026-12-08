@@ -5,8 +5,8 @@ import unittest
 from copy import deepcopy
 
 from agent import build_repair_message, validate_storyboard
-from evals.storyboard_self_check import BICYCLE, TARGET_SECONDS
 from schemas import Storyboard
+from tests.storyboard_self_check import BICYCLE, TARGET_SECONDS
 
 
 class StoryboardValidationTest(unittest.TestCase):
@@ -65,3 +65,7 @@ class StoryboardValidationTest(unittest.TestCase):
         raw = json.dumps(BICYCLE, ensure_ascii=False)
         with self.assertRaises(TypeError):
             validate_storyboard(raw, 0)
+
+    def test_invalid_target_takes_precedence_over_invalid_json(self):
+        with self.assertRaises(TypeError):
+            validate_storyboard('{"title":', 0)

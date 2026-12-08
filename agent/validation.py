@@ -5,7 +5,7 @@ from typing import TypedDict
 
 from pydantic import ValidationError
 
-from schemas import Storyboard
+from schemas import Storyboard, is_valid_target_seconds
 
 
 class ValidationIssue(TypedDict):
@@ -22,6 +22,9 @@ class StoryboardValidation:
 
 
 def validate_storyboard(raw: str, target_seconds: int) -> StoryboardValidation:
+    if not is_valid_target_seconds(target_seconds):
+        raise TypeError("target_seconds 必须是正整数")
+
     try:
         storyboard = Storyboard.model_validate_json(
             raw, context={"target_seconds": target_seconds}

@@ -1,4 +1,4 @@
-"""从仓库根目录运行：python -m evals.storyboard_self_check。"""
+"""从仓库根目录运行：python -m tests.storyboard_self_check。"""
 
 from copy import deepcopy
 from json import dumps
