@@ -1,22 +1,14 @@
 """生成分镜，并在模型输出未通过校验时请求修复。"""
 
 import json
-from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal, TypedDict
 
+from llm_types import Message, ModelCall
 from schemas import Storyboard, is_valid_target_seconds
 
 from .repair import build_repair_message
 from .validation import ValidationIssue, validate_storyboard
 
-
-class Message(TypedDict):
-    role: Literal["system", "user", "assistant"]
-    content: str
-
-
-ModelCall = Callable[[list[Message]], str]
 
 MAX_REPAIR_OUTPUT_CHARS = 2000
 MAX_ATTEMPT_PREVIEW_CHARS = 500

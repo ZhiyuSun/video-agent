@@ -6,7 +6,7 @@ from typing import cast
 from openai import APIError, APIStatusError, OpenAI
 from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
 
-from agent.generation import Message
+from llm_types import Message
 
 
 class ModelCallError(RuntimeError):
@@ -38,11 +38,17 @@ def call_model(messages: list[Message]) -> str:
         ) as client:
             completion = client.chat.completions.create(
                 model=config["LLM_MODEL"],
-                # agent 的文本消息符合 SDK 的聊天消息格式，cast 只供类型检查。
+                # 共享的文本消息符合 SDK 的聊天消息格式，cast 只供类型检查。
                 messages=cast("list[ChatCompletionMessageParam]", messages),
             )
     except APIStatusError as exc:
-        raise ModelCallError(f"模型接口返回 HTTP {exc.status_code}") from None
+        error = f"模型接口返回 HTTP {exc.status_code}"
+        # 只取服务端的 message 字段，避免输出整个响应体或回显的密钥。
+        detail = exc.body.get("message") if isinstance(exc.body, dict) else None
+        if isinstance(detail, str) and detail.strip():
+            detail = detail.strip().replace(config["LLM_API_KEY"], "[已隐藏]")
+            error = f"{error}：{detail}"
+        raise ModelCallError(error) from None
     except APIError:
         raise ModelCallError("模型接口调用失败") from None
 

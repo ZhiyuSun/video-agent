@@ -10,6 +10,7 @@
 | --- | --- |
 | `agent/` | 规划与决策：分镜生成、校验失败后的修复循环 |
 | `runtime/` | 模型调用、重试、日志、每次 run 的记录 |
+| `llm_types.py` | Agent 与 runtime 共用的模型调用契约 |
 | `tools/` | 外部能力：TTS、图片生成、ffmpeg 合成 |
 | `schemas.py` | 结构化输出的数据契约（Pydantic） |
 | `docs/design/` | 设计说明与取舍记录 |
@@ -46,4 +47,4 @@ python cli.py "为什么自行车骑起来不会倒？" --seconds 20
 
 ## 状态
 
-学习项目，按天推进。当前：Day 2，结构化输出（分镜 schema 与校验）。
+学习项目，按天推进。当前：Day 3，接入真实模型与分镜 CLI。
