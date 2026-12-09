@@ -48,6 +48,12 @@ python cli.py "为什么自行车骑起来不会倒？" --seconds 20
 
 每次分镜生成都会在 `runs/<时间戳>/run.json` 记录结果、主题、目标时长、模型、思考请求参数、UTC 开始时间、总耗时及按轮次排列的模型调用耗时。`request_parameters.thinking` 为 `null` 表示请求沿用服务端默认设置。耗时单位为秒，失败的模型调用也计入轮数。
 
+CLI 和评测在运行开始时创建 `runs/<run_id>/events.jsonl`，每个阶段追加并刷新一行 JSON。每行包含目录名 `run_id`、从 0 连续递增的 `seq`、UTC 时间 `ts`、事件类型 `type` 和摘要 `data`。可以按 `seq` 从上次读到的位置继续读取。
+
+- `run.started` 表示运行已开始。`round.started` 和 `round.finished` 记录从 1 开始的轮次及阶段 `initial` 或 `repair`。轮次结束时记录校验或调用结果 `valid`、`invalid` 或 `model_call_failed`，以及错误码、模型调用耗时（秒）和实际响应模型。
+- 产物写完后追加 `run.completed` 或 `run.failed`。意外异常和 Ctrl+C 会先尝试记录 `run.failed`，原因分别为 `unexpected_error` 和 `interrupted`，再原样抛出异常。进程被强制终止时，可以用最后一条完整事件定位进度。
+- 事件只保存脱敏后的摘要，模型输出预览仍由 `attempts.json` 保存。
+
 `round_transport` 与 `round_durations_seconds` 按轮对应，记录该轮的 `attempt_count`、按尝试顺序排列的 `error_codes`（`null` 代表成功）和累计等待秒数 `wait_seconds`。`routes` 按顺序保留各路由的配置模型、传输尝试、等待时间和终止错误码。`served_route` 从 1 开始编号，`served_model` 优先采用接口返回的模型名，缺失时使用该路由配置的模型名。顶层 `model` 是配置的主模型，`served_model` 是最后一轮的实际回答模型。最后一轮调用失败时，顶层 `served_model` 为 `null`。
 
 各路由的 `billing_attempts` 按发送顺序记录请求模型、UTC 发送时间、用量和估算费用（美元）。用量分为缓存命中 `hit`、未命中 `miss`、输出 `output` 和其中的推理 `reasoning`。每轮及整次运行的 `usage` 分别汇总已有记录的 token 数，全无记录的字段为 `null`。报价按发送请求时所用的模型和 UTC 时段确定，推理 token 已计入输出。缺少用量或价格时，`cost_usd` 为 `null`。已经发起但拿不到用量的失败请求也记为未知费用。每轮的 `cost` 汇总已知费用与未知调用数，顶层 `cost` 还区分总计、首轮和修复轮。价格取自 2026-12-09 的 [DeepSeek 价格页](https://api-docs.deepseek.com/quick_start/pricing/)，估算暂按星期和时段计算，未校正中国法定节假日。
@@ -60,7 +66,7 @@ HTTPX 的读取超时约束等待下一块数据的时间。DeepSeek 非流式�
 
 `prompt_version` 取首轮分镜模板去掉扩展名后的文件名（如 `v1`）。`prompt_fingerprint` 是首轮 system 和 user 消息按顺序序列化为紧凑 UTF-8 JSON 后的 SHA-256 十六进制值。
 
-每次运行都写入 `attempts.json`，保留各轮的校验失败记录。首轮通过时是空数组。
+运行成功或因已知错误结束时写入 `attempts.json`，保留各轮的校验失败记录。首轮通过时是空数组。
 
 - `success` 额外写入 `storyboard.json`。
 - `repair_exhausted` 在 `run.json` 记录最后一轮的错误码，并退出 1。

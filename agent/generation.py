@@ -1,6 +1,8 @@
 """生成分镜，并在模型输出未通过校验时请求修复。"""
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Literal
 
 from llm_types import Message, ModelCall, ModelCallError
 from schemas import Storyboard, is_valid_target_seconds
@@ -32,6 +34,16 @@ class StoryboardGenerationResult:
     storyboard: Storyboard
     attempts: list[RepairAttempt]
     prompt: RenderedStoryboardPrompt
+
+
+@dataclass(frozen=True)
+class RoundResult:
+    status: Literal["valid", "invalid", "model_call_failed"]
+    error_codes: tuple[str, ...] = ()
+
+
+def _ignore_round(round_number: int, result: RoundResult | None) -> None:
+    pass
 
 
 class StoryboardGenerationError(RuntimeError):
@@ -86,8 +98,10 @@ def generate_storyboard_with_attempts(
     target_seconds: int,
     call_model: ModelCall,
     max_repairs: int = 2,
+    *,
+    on_round: Callable[[int, RoundResult | None], None] = _ignore_round,
 ) -> StoryboardGenerationResult:
-    """调用模型生成分镜。max_repairs 只计算首次调用后的修复轮数。"""
+    """生成分镜。max_repairs 只计修复轮，on_round 收到 None 表示一轮开始。"""
     if not is_valid_target_seconds(target_seconds):
         raise TypeError("target_seconds 必须是正整数")
     if type(max_repairs) is not int or max_repairs < 0:
@@ -99,13 +113,16 @@ def generate_storyboard_with_attempts(
     max_calls = max_repairs + 1
 
     for attempt in range(1, max_calls + 1):
+        on_round(attempt, None)
         try:
             raw_output = call_model([message.copy() for message in messages])
         except ModelCallError as exc:
+            on_round(attempt, RoundResult("model_call_failed", (exc.code,)))
             raise StoryboardModelCallError(exc, attempts, prompt) from exc
         validation = validate_storyboard(raw_output, target_seconds)
         if validation.valid:
             assert validation.storyboard is not None
+            on_round(attempt, RoundResult("valid"))
             return StoryboardGenerationResult(validation.storyboard, attempts, prompt)
 
         issues = [
@@ -128,6 +145,7 @@ def generate_storyboard_with_attempts(
                 error_codes=list(dict.fromkeys(issue["code"] for issue in validation.issues)),
             )
         )
+        on_round(attempt, RoundResult("invalid", tuple(attempts[-1].error_codes)))
         if attempt == max_calls:
             break
 

@@ -9,6 +9,7 @@ from time import perf_counter
 from typing import Literal
 
 from agent.generation import (
+    RoundResult,
     StoryboardGenerationError,
     StoryboardModelCallError,
     generate_storyboard_with_attempts,
@@ -16,6 +17,7 @@ from agent.generation import (
 from llm_types import Message, ModelCallErrorCode
 from schemas import Storyboard
 
+from .events import RunEventLog, redact_text_values
 from .gateway import GatewayTransport, ModelGateway
 from .pricing import CostBreakdown, CostTotal, TokenUsage
 
@@ -44,17 +46,6 @@ class StoryboardRun:
         return self.round_count - 1
 
 
-def _redact_text_values(value: object, redact: Callable[[str], str]) -> object:
-    # 在编码 JSON 前处理文本字段，连模型原始输出的预览也不会回显密钥。
-    if isinstance(value, str):
-        return redact(value)
-    if isinstance(value, dict):
-        return {key: _redact_text_values(item, redact) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_redact_text_values(item, redact) for item in value]
-    return value
-
-
 def run_storyboard(
     topic: str,
     target_seconds: int,
@@ -65,7 +56,42 @@ def run_storyboard(
     """生成一次分镜并写入与 CLI 一致的运行产物。"""
     started_at = datetime.now(timezone.utc)
     started = clock()
-    model = ModelGateway("storyboard", thinking=thinking)
+    run_dir = Path("runs") / started_at.strftime("%Y%m%dT%H%M%S.%fZ")
+    run_dir.mkdir(parents=True)
+    with (run_dir / "events.jsonl").open("a", encoding="utf-8") as stream:
+        events = RunEventLog(stream, run_dir.name)
+        events.append("run.started", {})
+        try:
+            model = ModelGateway("storyboard", thinking=thinking)
+            run = _generate_and_write(topic, target_seconds, model, run_dir, events, started_at, started, clock)
+        except BaseException as exc:
+            reason = "interrupted" if isinstance(exc, KeyboardInterrupt) else "unexpected_error"
+            try:
+                events.append("run.failed", {"reason": reason})
+            except Exception:
+                # 日志写入失败时，仍将触发失败的原始异常交给调用方。
+                exc.add_note("无法写入 run.failed 事件")
+            raise
+        if run.status == "success":
+            events.append("run.completed", {})
+        else:
+            events.append("run.failed", {
+                "reason": run.status,
+                "error_codes": run.round_error_codes[-1],
+            }, redact=model.redact)
+        return run
+
+
+def _generate_and_write(
+    topic: str,
+    target_seconds: int,
+    model: ModelGateway,
+    run_dir: Path,
+    events: RunEventLog,
+    started_at: datetime,
+    started: float,
+    clock: Callable[[], float],
+) -> StoryboardRun:
     round_durations: list[float] = []
     round_transport: list[GatewayTransport] = []
 
@@ -78,13 +104,26 @@ def run_storyboard(
             round_durations.append(clock() - round_started)
             round_transport.append(model.last_transport)
 
+    def record_round(round_number: int, result: RoundResult | None) -> None:
+        data: dict[str, object] = {"round": round_number, "phase": "initial" if round_number == 1 else "repair"}
+        if result is None:
+            events.append("round.started", data)
+            return
+        events.append("round.finished", dict(
+            data,
+            result=result.status,
+            error_codes=result.error_codes,
+            duration_seconds=round_durations[-1],
+            served_model=round_transport[-1].served_model,
+        ), redact=model.redact)
+
     error_type: ModelCallErrorCode | None = None
     last_round_error_codes = None
     storyboard = None
     error_message = None
     status: RunStatus
     try:
-        result = generate_storyboard_with_attempts(topic, target_seconds, timed_call)
+        result = generate_storyboard_with_attempts(topic, target_seconds, timed_call, on_round=record_round)
     except (StoryboardGenerationError, StoryboardModelCallError) as exc:
         if isinstance(exc, StoryboardModelCallError):
             status = "model_call_failed"
@@ -141,15 +180,12 @@ def run_storyboard(
     if last_round_error_codes is not None:
         run["last_round_error_codes"] = last_round_error_codes
 
-    timestamp = started_at.strftime("%Y%m%dT%H%M%S.%fZ")
-    run_dir = Path("runs") / timestamp
-    run_dir.mkdir(parents=True)
     artifacts: dict[str, object] = {"attempts.json": [asdict(attempt) for attempt in attempts]}
     if storyboard is not None:
         artifacts["storyboard.json"] = storyboard.model_dump(mode="json")
     artifacts["run.json"] = run
     for name, data in artifacts.items():
-        safe_data = _redact_text_values(data, model.redact)
+        safe_data = redact_text_values(data, model.redact)
         content = json.dumps(safe_data, ensure_ascii=False, indent=2)
         (run_dir / name).write_text(content + "\n", encoding="utf-8")
 
