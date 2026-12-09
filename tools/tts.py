@@ -6,7 +6,6 @@ from tools.minimax import Currency, MiniMaxClient, MiniMaxError, json_object, re
 
 MODEL = "speech-2.8-turbo"
 _RATE_LIMIT_DELAYS = (1.0, 2.0)
-_RETRYABLE_CODES = frozenset({1002, 1039})
 _PROVIDER_CODES = {
     1000: "provider_error",
     1001: "timeout",
@@ -39,6 +38,8 @@ class GeneratedSpeech:
 class TTSToolError(MiniMaxError):
     """同步语音合成失败。"""
 
+    retryable_provider_codes = frozenset({1002, 1039})
+
 
 class MiniMaxTTSTool(MiniMaxClient):
     error_type = TTSToolError
@@ -58,7 +59,6 @@ class MiniMaxTTSTool(MiniMaxClient):
                 "voice_setting": {"voice_id": voice_id},
                 "audio_setting": {"format": "mp3"},
             },
-            retryable_codes=_RETRYABLE_CODES,
             delays=_RATE_LIMIT_DELAYS,
         )
         trace_id = response_id(body, self.trace_field)

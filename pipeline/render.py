@@ -1,71 +1,19 @@
 """使用已有的分镜图片和音频渲染成片。"""
 
 import argparse
-import hashlib
 import json
 import sys
-from decimal import Decimal
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
-from pipeline.artifacts import read_storyboard, write_atomic
-from schemas import Storyboard
+from pipeline.artifacts import read_storyboard
+from pipeline.composition import render_run as render_run
+from tools.definition import ExecutionContext, ToolCall, ToolResult, call_tool
 from tools.ffmpeg import FFmpeg, FFmpegError
+from tools.media import MEDIA_TOOLS
 
 
-def render_run(storyboard: Storyboard, *, renderer: FFmpeg) -> dict:
-    run_dir = renderer.run_dir
-    segment_dir = renderer.path_in_run(run_dir / "segments")
-    final_path = renderer.path_in_run(run_dir / "final.mp4")
-    manifest_path = renderer.path_in_run(run_dir / "render.json")
-    manifest_path.unlink(missing_ok=True)
-    segment_dir.mkdir(exist_ok=True)
-    segments = []
-    records = []
-
-    for shot in storyboard.shots:
-        name = f"shot_{shot.shot:02d}"
-        audio = run_dir / "audio" / f"{name}.mp3"
-        info = renderer.probe(audio)
-        if not info.has_audio:
-            raise FFmpegError(f"{audio.name} 缺少音频流")
-        duration = max(Decimal(shot.seconds), info.duration)
-        segment = renderer.render_segment(
-            image_path=run_dir / "images" / f"{name}.png",
-            audio_path=audio,
-            duration=duration,
-            subtitle=shot.narration,
-            output_path=segment_dir / f"{name}.mp4",
-        )
-        segments.append(segment)
-        records.append({
-            "shot": shot.shot,
-            "path": segment.path.relative_to(run_dir).as_posix(),
-            "storyboard_seconds": shot.seconds,
-            "audio_seconds": float(info.duration),
-            "target_seconds": float(duration),
-            "render_seconds": float(segment.duration),
-        })
-
-    expected = sum((segment.duration for segment in segments), Decimal(0))
-    with TemporaryDirectory(prefix=".final-", dir=run_dir) as scratch:
-        candidate = Path(scratch) / "final.mp4"
-        renderer.concat(segments, output_path=candidate)
-        actual = renderer.verify_final(candidate, expected_duration=expected)
-        with candidate.open("rb") as file:
-            sha256 = hashlib.file_digest(file, "sha256").hexdigest()
-        candidate.replace(final_path)
-
-    result = {
-        "status": "success",
-        "path": final_path.relative_to(run_dir).as_posix(),
-        "shots": records,
-        "expected_duration_seconds": float(expected),
-        "actual_duration_seconds": float(actual.duration),
-        "sha256": sha256,
-    }
-    write_atomic(manifest_path, (json.dumps(result, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
-    return result
+def call_render_video(ctx: ExecutionContext) -> ToolResult:
+    return call_tool(MEDIA_TOOLS, ToolCall("render", "render_video", "{}"), ctx)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -76,11 +24,23 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         storyboard = read_storyboard(args.run_dir)
+    except (OSError, ValueError) as exc:
+        print(f"合成失败：{exc}", file=sys.stderr)
+        return 1
+
+    try:
         renderer = FFmpeg(args.run_dir, font_path=args.font)
         renderer.check_requirements()
-        result = render_run(storyboard, renderer=renderer)
-    except (FFmpegError, OSError, ValueError) as exc:
+        ctx = ExecutionContext(
+            run_id=renderer.run_dir.name, run_dir=renderer.run_dir, storyboard=storyboard, renderer=renderer,
+        )
+        reply = call_render_video(ctx)
+    except (FFmpegError, OSError) as exc:
         print(f"合成失败：{exc}", file=sys.stderr)
+        return 1
+    result = json.loads(reply["content"])
+    if reply["is_error"]:
+        print(f"合成失败：{result['error']['code']} {result['error']['message']}", file=sys.stderr)
         return 1
     print(f"合成完成，成片 {result['actual_duration_seconds']:.3f} 秒，记录见 {args.run_dir / 'render.json'}")
     return 0

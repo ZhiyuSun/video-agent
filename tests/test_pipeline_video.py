@@ -13,7 +13,10 @@ from PIL import Image, ImageFont
 
 from pipeline import render, video
 from pipeline.artifacts import read_storyboard
+from tools.definition import ExecutionContext, call_tool
 from tools.ffmpeg import FPS, FFmpeg, FFmpegError, find_cjk_font
+from tools.image import GeneratedImage, ImageMetadata, ImageToolError
+from tools.tts import GeneratedSpeech, TTSToolError, VoiceMetadata
 
 SPECIAL_TEXT = "图: ' \\ %{pts}"
 
@@ -133,36 +136,60 @@ class PipelineRenderTests(TestCase):
         self.assertEqual(marker["actual_duration_seconds"], 2.021)
         self.assertEqual(marker["sha256"], hashlib.sha256(final.read_bytes()).hexdigest())
 
+    def test_rerender_uses_narration_from_saved_voice(self):
+        (self.run_dir / "voice.json").write_text(
+            json.dumps({"shots": [{"shot": 1, "status": "success", "narration": "换一句旁白。"}]}),
+            encoding="utf-8",
+        )
+        with patch.object(self.renderer, "_subtitle_font"), patch("tools.ffmpeg._subtitle_png") as subtitle:
+            render.render_run(self.storyboard, renderer=self.renderer)
+        self.assertEqual(subtitle.call_args.args[0], "换一句旁白。")
+
 
 class VideoCommandTests(TestCase):
     def test_stages_run_in_order_and_stop_at_first_failure(self):
-        for failing_stage in ("images", "voice", None):
+        for failing_stage in ("generate_shot_image", "synthesize_shot_voice", "render_video", None):
             with self.subTest(failing_stage=failing_stage), TemporaryDirectory() as directory:
                 run_dir = Path(directory)
                 _storyboard(run_dir)
                 marker = run_dir / "render.json"
                 marker.write_text('{"status":"success"}', encoding="utf-8")
-                calls = Mock()
-                calls.images.return_value = failing_stage != "images"
-                calls.voice.return_value = failing_stage != "voice"
-                calls.render.return_value = {"actual_duration_seconds": 2.0, "path": "final.mp4"}
+                image_client = Mock()
+                image_client.generate.return_value = GeneratedImage(b"png", ImageMetadata("image-01", 1, "img"))
+                if failing_stage == "generate_shot_image":
+                    image_client.generate.side_effect = ImageToolError(code="no_image")
+                voice_client = Mock()
+                voice_client.synthesize.return_value = GeneratedSpeech(
+                    b"mp3", VoiceMetadata("tts", "tts-id", 1900, 3, None, None),
+                )
+                if failing_stage == "synthesize_shot_voice":
+                    voice_client.synthesize.side_effect = TTSToolError(code="invalid_characters")
+                render_run = Mock(return_value={
+                    "actual_duration_seconds": 2.0, "path": "final.mp4", "sha256": "a" * 64,
+                })
+                if failing_stage == "render_video":
+                    render_run.side_effect = FFmpegError("无音频")
+                calls = Mock(wraps=call_tool)
                 with (
                     patch("pipeline.video.FFmpeg.check_requirements"),
-                    patch("pipeline.video.MiniMaxImageTool.from_env"),
-                    patch("pipeline.video.MiniMaxTTSTool.from_env"),
-                    patch("pipeline.video.generate_run_images", calls.images),
-                    patch("pipeline.video.generate_run_voice", calls.voice),
-                    patch("pipeline.video.render_run", calls.render),
+                    patch("pipeline.video.MiniMaxImageTool.from_env", return_value=image_client),
+                    patch("pipeline.video.MiniMaxTTSTool.from_env", return_value=voice_client),
+                    patch("pipeline.images.call_tool", calls),
+                    patch("pipeline.voice.call_tool", calls),
+                    patch("pipeline.render.call_tool", calls),
+                    patch("tools.media.render_run", render_run),
                     patch("sys.stdout", new_callable=StringIO),
                     patch("sys.stderr", new_callable=StringIO),
                 ):
                     status = video.main([directory])
 
-                expected = ["images", "voice", "render"]
+                expected = ["generate_shot_image", "synthesize_shot_voice", "render_video"]
                 if failing_stage:
                     expected = expected[: expected.index(failing_stage) + 1]
                     self.assertFalse(marker.exists())
-                self.assertEqual([call[0] for call in calls.mock_calls], expected)
+                self.assertEqual([call.args[1].name for call in calls.call_args_list], expected)
+                ctx = calls.call_args_list[0].args[2]
+                self.assertTrue(all(call.args[2] is ctx for call in calls.call_args_list))
                 self.assertEqual(status, int(failing_stage is not None))
 
 
@@ -189,8 +216,9 @@ class FFmpegIntegrationTests(TestCase):
             shutil.copyfile(audio_path, run_dir / "audio/shot_02.mp3")
 
             renderer = FFmpeg(run_dir, font_path=font)
+            ctx = ExecutionContext(run_id=run_dir.name, run_dir=run_dir, storyboard=storyboard, renderer=renderer)
             if font:
-                result = render.render_run(storyboard, renderer=renderer)
+                reply = render.call_render_video(ctx)
             else:
                 # 没装 CJK 字体的环境仍用内置英文字体跑完整的真实 FFmpeg 路径。
                 default_font = ImageFont.load_default()
@@ -198,13 +226,18 @@ class FFmpegIntegrationTests(TestCase):
                     patch.object(renderer, "_subtitle_font", return_value=Path("Pillow embedded font")),
                     patch("tools.ffmpeg.ImageFont.truetype", return_value=default_font),
                 ):
-                    result = render.render_run(storyboard, renderer=renderer)
+                    reply = render.call_render_video(ctx)
 
+            self.assertFalse(reply["is_error"], reply["content"])
             final = run_dir / "final.mp4"
             info = renderer.probe(final)
             self.assertTrue(info.has_video and info.has_audio)
-            self.assertEqual(len(result["shots"]), 2)
-            self.assertEqual(result["expected_duration_seconds"], 4)
             self.assertLessEqual(abs(float(info.duration) - 4), 0.3)
-            self.assertEqual(result["sha256"], hashlib.sha256(final.read_bytes()).hexdigest())
-            self.assertTrue((run_dir / "render.json").is_file())
+            self.assertEqual(json.loads(reply["content"]), {
+                "path": "final.mp4",
+                "actual_duration_seconds": float(info.duration),
+                "sha256": hashlib.sha256(final.read_bytes()).hexdigest(),
+            })
+            manifest = json.loads((run_dir / "render.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(manifest["shots"]), 2)
+            self.assertEqual(manifest["expected_duration_seconds"], 4)

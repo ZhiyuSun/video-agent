@@ -1,0 +1,160 @@
+"""三种视频工具的模型契约与逐镜处理。"""
+
+from dataclasses import asdict
+from typing import Annotated
+
+from pydantic import Field, StringConstraints
+
+from pipeline.artifacts import write_atomic, write_shot_record
+from pipeline.composition import render_run
+from tools.definition import ExecutionContext, ShotInput, ToolDefinition, ToolSchema
+from tools.image import MODEL as IMAGE_MODEL
+from tools.image import ImageMetadata, ImageToolError
+from tools.minimax import Currency
+from tools.tts import MODEL as VOICE_MODEL
+from tools.tts import TTSToolError
+
+VOICE_ID = "Chinese (Mandarin)_Lyrical_Voice"
+
+
+class GenerateShotImageInput(ShotInput):
+    prompt: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)] = Field(
+        description="本镜的画面描述，写明主体、动作和场景。",
+    )
+
+
+class SynthesizeShotVoiceInput(ShotInput):
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=9999)] = Field(
+        description="本镜实际朗读的旁白。",
+    )
+
+
+class RenderVideoInput(ToolSchema):
+    pass
+
+
+RunRelativePath = Annotated[str, Field(pattern=r"^[\w-]+(?:/[\w-]+)*\.[a-z0-9]+$")]
+
+
+class PaidMediaOutput(ToolSchema):
+    path: RunRelativePath
+    cost: float | None = Field(ge=0)
+    currency: Currency | None
+
+
+class GenerateShotImageOutput(PaidMediaOutput):
+    pass
+
+
+class SynthesizeShotVoiceOutput(PaidMediaOutput):
+    duration_seconds: float = Field(gt=0)
+
+
+class RenderVideoOutput(ToolSchema):
+    path: RunRelativePath
+    actual_duration_seconds: float = Field(gt=0)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+def generate_shot_image(args: GenerateShotImageInput, ctx: ExecutionContext) -> dict[str, object]:
+    if ctx.image_client is None:
+        raise ImageToolError(code="config_missing")
+    seed = args.shot
+    relative_path = f"images/shot_{args.shot:02d}.png"
+    path = ctx.path(relative_path)
+    manifest = ctx.path("images.json")
+    render_manifest = ctx.path("render.json")
+    path.parent.mkdir(exist_ok=True)
+    record = {"shot": args.shot, "prompt": args.prompt}
+
+    try:
+        result = ctx.image_client.generate(args.prompt, seed=seed)
+    except ImageToolError as exc:
+        metadata = exc.metadata or ImageMetadata(model=IMAGE_MODEL, seed=seed, trace_id=exc.trace_id)
+        record.update(
+            status="failed", path=None, error_code=exc.code, provider_code=exc.provider_code,
+            http_status=exc.http_status, **asdict(metadata),
+        )
+        write_shot_record(manifest, record, shot_count=len(ctx.storyboard.shots))
+        raise
+
+    render_manifest.unlink(missing_ok=True)
+    write_atomic(path, result.content)
+    record.update(status="success", path=relative_path, **asdict(result.metadata))
+    write_shot_record(manifest, record, shot_count=len(ctx.storyboard.shots))
+    return {"path": relative_path, "cost": result.metadata.cost, "currency": result.metadata.currency}
+
+
+def synthesize_shot_voice(args: SynthesizeShotVoiceInput, ctx: ExecutionContext) -> dict[str, object]:
+    if ctx.voice_client is None:
+        raise TTSToolError(code="config_missing")
+    shot = ctx.storyboard.shots[args.shot - 1]
+    relative_path = f"audio/shot_{args.shot:02d}.mp3"
+    path = ctx.path(relative_path)
+    manifest = ctx.path("voice.json")
+    render_manifest = ctx.path("render.json")
+    path.parent.mkdir(exist_ok=True)
+    record = {
+        "shot": args.shot, "narration": args.text, "voice_id": VOICE_ID, "storyboard_seconds": shot.seconds,
+    }
+    try:
+        result = ctx.voice_client.synthesize(args.text, voice_id=VOICE_ID)
+    except TTSToolError as exc:
+        record.update(
+            status="failed", path=None, actual_seconds=None, delta_seconds=None,
+            model=VOICE_MODEL, trace_id=exc.trace_id, audio_length_ms=None,
+            usage_characters=None, cost=None, currency=None,
+            error_code=exc.code, provider_code=exc.provider_code, http_status=exc.http_status,
+        )
+        write_shot_record(manifest, record, shot_count=len(ctx.storyboard.shots))
+        raise
+
+    length_ms = result.metadata.audio_length_ms
+    render_manifest.unlink(missing_ok=True)
+    write_atomic(path, result.content)
+    record.update(
+        status="success", path=relative_path, actual_seconds=length_ms / 1000,
+        delta_seconds=(length_ms - shot.seconds * 1000) / 1000,
+        **asdict(result.metadata),
+    )
+    write_shot_record(manifest, record, shot_count=len(ctx.storyboard.shots))
+    return {
+        "path": relative_path, "duration_seconds": length_ms / 1000,
+        "cost": result.metadata.cost, "currency": result.metadata.currency,
+    }
+
+
+def render_video(args: RenderVideoInput, ctx: ExecutionContext) -> dict[str, object]:
+    if ctx.renderer is None:
+        raise RuntimeError("ExecutionContext 缺少渲染器")
+    result = render_run(ctx.storyboard, renderer=ctx.renderer)
+    return {
+        "path": result["path"],
+        "actual_duration_seconds": result["actual_duration_seconds"],
+        "sha256": result["sha256"],
+    }
+
+
+GENERATE_SHOT_IMAGE = ToolDefinition(
+    name="generate_shot_image",
+    description="为当前分镜的指定镜头生成并保存一张图片。",
+    input_model=GenerateShotImageInput,
+    output_model=GenerateShotImageOutput,
+    handler=generate_shot_image,
+)
+SYNTHESIZE_SHOT_VOICE = ToolDefinition(
+    name="synthesize_shot_voice",
+    description="为当前分镜的指定镜头合成并保存一段旁白。",
+    input_model=SynthesizeShotVoiceInput,
+    output_model=SynthesizeShotVoiceOutput,
+    handler=synthesize_shot_voice,
+)
+RENDER_VIDEO = ToolDefinition(
+    name="render_video",
+    description="用当前分镜已保存的素材合成并验证 MP4。",
+    input_model=RenderVideoInput,
+    output_model=RenderVideoOutput,
+    handler=render_video,
+)
+
+MEDIA_TOOLS = {tool.name: tool for tool in (GENERATE_SHOT_IMAGE, SYNTHESIZE_SHOT_VOICE, RENDER_VIDEO)}

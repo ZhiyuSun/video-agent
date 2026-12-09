@@ -11,7 +11,6 @@ from tools.minimax import Currency, MiniMaxClient, MiniMaxError, json_object, re
 
 MODEL = "image-01"
 RATE_LIMIT_DELAYS = (1.0, 2.0)
-_RETRYABLE_CODES = frozenset({1002})
 
 ImageErrorCode = Literal[
     "config_missing", "config_invalid", "invalid_request", "authentication",
@@ -45,6 +44,8 @@ class GeneratedImage:
 
 
 class ImageToolError(MiniMaxError):
+    retryable_provider_codes = frozenset({1002})
+
     def __init__(
         self,
         *,
@@ -81,7 +82,7 @@ class MiniMaxImageTool(MiniMaxClient):
             payload.update(width=width, height=height)
 
         body = self._request_with_retry(
-            "/v1/image_generation", payload, retryable_codes=_RETRYABLE_CODES, delays=RATE_LIMIT_DELAYS,
+            "/v1/image_generation", payload, delays=RATE_LIMIT_DELAYS,
         )
         trace_id = response_id(body, self.trace_field)
         success_count = json_object(body.get("metadata")).get("success_count")
