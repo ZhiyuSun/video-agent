@@ -7,6 +7,12 @@ from runtime.pricing import AttemptBilling, CostTotal, TokenUsage, estimate_cost
 
 
 class PricingTest(unittest.TestCase):
+    def test_documented_legacy_vision_model_uses_flash_rates(self):
+        stamp = datetime(2026, 12, 7, tzinfo=timezone.utc)
+        usage = TokenUsage(40, 60, 20, 5)
+        self.assertEqual(estimate_cost_usd("deepseek-v4-flash-vision-exp", usage, requested_at=stamp), 0.00002112)
+        self.assertIsNone(estimate_cost_usd("deepseek-v4-flash-vision-fast", usage, requested_at=stamp))
+
     def test_flash_uses_separate_cache_rates_at_utc_boundary(self):
         usage = TokenUsage(hit=1_000_000, miss=2_000_000, output=3_000_000, reasoning=1_000_000)
         for weekday, hour, minute, expected in [(7, 0, 59, 2.103), (7, 1, 0, 4.206), (12, 1, 0, 2.103)]:

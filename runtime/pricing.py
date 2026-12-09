@@ -69,7 +69,7 @@ _FLASH = Decimal("0.003"), Decimal("0.15"), Decimal("0.6")
 _OFF_PEAK_RATES = {
     "deepseek-flash": _FLASH,
     "deepseek-v4-flash": _FLASH,
-    "deepseek-v4-flash-vision-fast": _FLASH,
+    "deepseek-v4-flash-vision-exp": _FLASH,
     "deepseek-v4-pro": (Decimal("0.022"), Decimal("0.66"), Decimal("1.98")),
 }
 

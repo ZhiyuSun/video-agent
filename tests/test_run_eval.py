@@ -99,6 +99,24 @@ class RunEvalTest(unittest.TestCase):
         self.assertIsNone(trials[4]["narration_fill"])
         self.assertEqual(report["cost"]["total"], {"known_cost_usd": 0, "unknown_cost_calls": len(requests)})
         self.assertIsNone(report["cost_per_pass_usd"])
+        self.assertEqual(report["cost_per_pass_lower_bound_usd"], 0)
+
+    def test_batch_reports_cost_per_pass_lower_bound_after_unknown_cost_retry(self):
+        case = load_cases()[1]
+        config = dict(CONFIG, LLM_MODEL="deepseek-flash")
+        responses = [(429, {}, {}), chat_response(storyboard_output(case.seconds), usage=DEEPSEEK_USAGE)]
+        with (
+            mock_transport(responses, config=config),
+            patch("runtime.llm._utc_now", return_value=datetime(2026, 12, 7, tzinfo=timezone.utc)),
+            redirect_stdout(StringIO()),
+        ):
+            run_eval([case], repeat=1, thinking=None)
+
+        report = self.read_summary()
+        self.assertEqual(report["cases"][0]["passed"], 1)
+        self.assertEqual(report["cost"]["total"], {"known_cost_usd": 0.00002112, "unknown_cost_calls": 1})
+        self.assertIsNone(report["cost_per_pass_usd"])
+        self.assertEqual(report["cost_per_pass_lower_bound_usd"], 0.00002112)
 
     def test_cost_sums_initial_and_two_repair_rounds_and_divides_batch_by_passes(self):
         case = load_cases()[1]
@@ -120,6 +138,7 @@ class RunEvalTest(unittest.TestCase):
         self.assertAlmostEqual(report["cost"]["total"]["known_cost_usd"], 0.00008448)
         self.assertEqual(report["cost"]["total"]["unknown_cost_calls"], 0)
         self.assertAlmostEqual(report["cost_per_pass_usd"], 0.00008448)
+        self.assertEqual(report["cost_per_pass_lower_bound_usd"], report["cost_per_pass_usd"])
         run = json.loads((Path(passed["run_dir"]) / "run.json").read_text(encoding="utf-8"))
         self.assertEqual(run["cost"], passed["cost"])
         self.assertAlmostEqual(run["cost"]["total"]["known_cost_usd"], 0.00006336)
@@ -155,6 +174,8 @@ class RunEvalTest(unittest.TestCase):
         summary = report["cases"][0]
         self.assertEqual(summary["scored"], 1)
         self.assertEqual(summary["passed"], 0)
+        self.assertIsNone(report["cost_per_pass_usd"])
+        self.assertIsNone(report["cost_per_pass_lower_bound_usd"])
         self.assertEqual(summary["first_round_passed"], 0)
         self.assertEqual(summary["first_round_validated"], 1)
         self.assertEqual(summary["failed"], 1)
