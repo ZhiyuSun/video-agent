@@ -58,6 +58,10 @@ python cli.py "为什么自行车骑起来不会倒？" --seconds 20
 - `repair_exhausted` 在 `run.json` 记录最后一轮的错误码，并退出 1。
 - `model_call_failed` 在 `run.json` 的 `error_type` 记录最终错误码，如 `authentication` 或 `overloaded`，并退出 1。
 
+## 重复评测
+
+`python -m evals.run_eval --repeat 3 --thinking disabled` 对三个主题各运行三次，打印每题的通过数、首轮通过数、平均修复轮数和执行失败数。用例、评分口径和落盘路径见 [评测说明](evals/README.md)。
+
 ## 状态
 
 学习项目，按天推进。当前：Day 3，接入真实模型与分镜 CLI。

@@ -1,0 +1,20 @@
+[
+  {
+    "id": "bicycle_balance",
+    "topic": "为什么自行车骑起来不会倒？",
+    "seconds": 20,
+    "min_narration_fill": 0.6
+  },
+  {
+    "id": "dew",
+    "topic": "清晨草叶上的露珠是怎么形成的？",
+    "seconds": 8,
+    "min_narration_fill": 0.6
+  },
+  {
+    "id": "water_cycle",
+    "topic": "一滴雨水如何经过地表、河流和海洋，最后回到云里？",
+    "seconds": 36,
+    "min_narration_fill": 0.6
+  }
+]
