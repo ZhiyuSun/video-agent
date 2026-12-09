@@ -11,10 +11,18 @@ import httpx
 from PIL import Image
 
 MODEL = "image-01"
-# MiniMax 官方价目表 https://platform.minimax.io/docs/pricing/overview
-PRICE_PER_IMAGE_USD = 0.0035
 DEFAULT_BASE_URL = "https://api.minimaxi.com"
 RATE_LIMIT_DELAYS = (1.0, 2.0)
+
+Currency = Literal["CNY", "USD"]
+
+# image-01 单张标价，按出图请求的 host 选择币种。
+# 国内站 https://platform.minimax.cn/docs/pricing/overview
+# 国际站 https://platform.minimax.io/docs/pricing/overview
+_PRICES_BY_HOST: dict[str, tuple[float, Currency]] = {
+    "api.minimaxi.com": (0.025, "CNY"),
+    "api.minimax.io": (0.0035, "USD"),
+}
 
 ImageErrorCode = Literal[
     "config_missing", "config_invalid", "invalid_request", "authentication",
@@ -45,7 +53,8 @@ class ImageMetadata:
     model: str
     seed: int
     trace_id: str | None
-    cost_usd: float | None
+    cost: float | None = None
+    currency: Currency | None = None
 
 
 @dataclass(frozen=True)
@@ -94,6 +103,7 @@ class MiniMaxImageTool:
         if url.scheme != "https" or not url.host or url.userinfo or url.query or url.fragment:
             raise ImageToolError(code="config_invalid")
         self._endpoint = str(url).rstrip("/") + "/v1/image_generation"
+        self._host = url.host
         self._api_key = api_key.strip()
         self._client = client
         self._wait = wait
@@ -137,8 +147,9 @@ class MiniMaxImageTool:
         if str(success_count) != "1":
             raise ImageToolError(code="invalid_response", trace_id=trace_id)
 
+        cost, currency = _PRICES_BY_HOST.get(self._host, (None, None))
         # image-01 的成功响应没有 model 字段，使用请求中指定的实际模型。
-        metadata = ImageMetadata(model=MODEL, seed=seed, trace_id=trace_id, cost_usd=PRICE_PER_IMAGE_USD)
+        metadata = ImageMetadata(model=MODEL, seed=seed, trace_id=trace_id, cost=cost, currency=currency)
         urls = _object(body.get("data")).get("image_urls")
         if not isinstance(urls, list) or len(urls) != 1 or not isinstance(urls[0], str):
             raise ImageToolError(code="invalid_response", metadata=metadata)

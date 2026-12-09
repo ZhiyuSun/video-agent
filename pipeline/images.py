@@ -39,9 +39,7 @@ def generate_run_images(run_dir: Path, *, storyboard: Storyboard, tool: MiniMaxI
             result = tool.generate(shot.visual, seed=seed)
         except ImageToolError as exc:
             all_succeeded = False
-            metadata = exc.metadata or ImageMetadata(
-                model=MODEL, seed=seed, trace_id=exc.trace_id, cost_usd=None
-            )
+            metadata = exc.metadata or ImageMetadata(model=MODEL, seed=seed, trace_id=exc.trace_id)
             record.update(
                 status="failed", path=None, error_code=exc.code, provider_code=exc.provider_code,
                 http_status=exc.http_status, **asdict(metadata),

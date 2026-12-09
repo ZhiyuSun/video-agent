@@ -36,13 +36,13 @@ class PipelineImagesTests(TestCase):
         self.requests = []
         self.delays = []
 
-    def run_cli(self, handler):
+    def run_cli(self, handler, **tool_options):
         def track_request(request):
             self.requests.append(request)
             return handler(request)
 
         client = httpx.Client(transport=httpx.MockTransport(track_request))
-        tool = MiniMaxImageTool(client=client, api_key="test-key", wait=self.delays.append)
+        tool = MiniMaxImageTool(client=client, api_key="test-key", wait=self.delays.append, **tool_options)
         with (
             patch("pipeline.images.httpx.Client", return_value=client),
             patch("pipeline.images.MiniMaxImageTool.from_env", return_value=tool),
@@ -77,12 +77,34 @@ class PipelineImagesTests(TestCase):
         self.assertEqual([request.method for request in self.requests], ["POST", "GET"])
         self.assertEqual(record, {
             "shot": 1, "prompt": PROMPT, "seed": 1, "model": "image-01",
-            "trace_id": "trace-1", "cost_usd": 0.0035, "status": "success",
+            "trace_id": "trace-1", "cost": 0.025, "currency": "CNY", "status": "success",
             "path": "images/shot_01.png",
         })
         with Image.open(self.run_dir / record["path"]) as image:
             self.assertEqual(image.format, "PNG")
             self.assertEqual(image.size, (1280, 720))
+
+    def test_international_base_url_records_usd(self):
+        def handler(request):
+            if request.method == "POST":
+                self.assertEqual(request.url.host, "api.minimax.io")
+                return _generated_response()
+            return self.jpeg_download()
+
+        status, record = self.run_cli(handler, base_url="https://api.minimax.io/")
+        self.assertEqual(status, 0)
+        self.assertEqual((record["cost"], record["currency"]), (0.0035, "USD"))
+
+    def test_unknown_base_url_has_no_price_or_currency(self):
+        def handler(request):
+            if request.method == "POST":
+                return _generated_response()
+            return self.jpeg_download()
+
+        status, record = self.run_cli(handler, base_url="https://api.minimax.io.proxy.example")
+        self.assertEqual(status, 0)
+        self.assertIsNone(record["cost"])
+        self.assertIsNone(record["currency"])
 
     def test_body_content_sensitive_error(self):
         status, record = self.run_cli(lambda request: httpx.Response(200, json={
@@ -94,7 +116,8 @@ class PipelineImagesTests(TestCase):
         self.assertEqual(record["error_code"], "content_sensitive")
         self.assertEqual(record["provider_code"], 1026)
         self.assertEqual(record["trace_id"], "trace-2")
-        self.assertIsNone(record["cost_usd"])
+        self.assertIsNone(record["cost"])
+        self.assertIsNone(record["currency"])
         self.assertEqual(len(self.requests), 1)
 
     def test_no_image_is_failure_without_empty_file(self):
@@ -163,6 +186,6 @@ class PipelineImagesTests(TestCase):
         self.assertEqual(status, 1)
         self.assertEqual(record["error_code"], "download_failed")
         self.assertEqual(record["trace_id"], "trace-1")
-        self.assertEqual(record["cost_usd"], 0.0035)
+        self.assertEqual((record["cost"], record["currency"]), (0.025, "CNY"))
         self.assertEqual([request.method for request in self.requests], ["POST", "GET"])
         self.assertEqual(list((self.run_dir / "images").iterdir()), [])
