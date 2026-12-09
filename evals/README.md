@@ -10,7 +10,7 @@ python -m evals.run_eval --repeat 3 --thinking disabled
 
 评测与 CLI 共用 `runtime/storyboard_run.py`，由它统一调用模型、执行校验和修复、计时并写入运行产物。每次试验写入 `runs/<时间戳>/`，批次汇总写入 `runs/eval-<时间戳>/summary.json`，其中有每次试验的原始状态、修复轮数、各轮错误码、旁白填充检查结果和运行目录。
 
-批次记录 `model` 和 `prompt_version`。没有试验记录或批内字段值不一致时，对应的批次字段为 `null`。每次试验记录自己的模型、模板版本和 `prompt_fingerprint`。指纹覆盖渲染后的首轮消息，排查模板变化时应比较相同输入的试验。
+批次记录配置的主模型 `model` 和 `prompt_version`。没有试验记录或批内字段值不一致时，对应的批次字段为 `null`。每次试验还记录 `served_model`（最后一轮实际回答的模型）和 `round_served_models`（按轮记录实际回答的模型，调用失败时该轮为 `null`）。汇总通过率按用例统计，启用备用路由时可能包含多个模型的结果，可按试验里的实际模型核对。`prompt_fingerprint` 覆盖渲染后的首轮消息，排查模板变化时应比较相同输入的试验。
 
 - `success` 且填充率达标计为通过。首轮通过还要求修复轮数为 0。
 - 首轮过校验（`first_round_validated`）只要求首次分镜通过业务校验，填充率单独评分。

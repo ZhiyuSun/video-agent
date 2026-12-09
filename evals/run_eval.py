@@ -54,6 +54,8 @@ class Trial:
     model: str | None
     prompt_version: str
     prompt_fingerprint: str
+    served_model: str | None
+    round_served_models: list[str | None]
 
     @property
     def outcome(self) -> Literal["passed", "failed", "execution_failed"]:
@@ -93,6 +95,8 @@ def evaluate_trial(case: EvalCase, trial: int, result: StoryboardRun) -> Trial:
         model=result.model,
         prompt_version=result.prompt_version,
         prompt_fingerprint=result.prompt_fingerprint,
+        served_model=result.served_model,
+        round_served_models=result.round_served_models,
     )
 
 

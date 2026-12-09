@@ -25,7 +25,8 @@ def call_with_retry(
     max_attempts: int,
     base_delay: float,
     max_delay: float,
-    total_deadline: float,
+    total_deadline: float | None = None,
+    deadline: float | None = None,
     sleep: Callable[[float], None] = time_sleep,
     clock: Callable[[], float] = monotonic,
     stats: TransportAttempts | None = None,
@@ -33,13 +34,18 @@ def call_with_retry(
     """执行同步操作。总时限约束后续重试，操作本身负责设置调用超时。"""
     if type(max_attempts) is not int or max_attempts < 1:
         raise ValueError("max_attempts 必须是正整数")
-    if not all(isfinite(value) and value >= 0 for value in (base_delay, max_delay, total_deadline)):
-        raise ValueError("等待时间和总时限必须是有限的非负数")
-    if total_deadline == 0:
-        raise ValueError("total_deadline 必须大于零")
+    if not all(isfinite(value) and value >= 0 for value in (base_delay, max_delay)):
+        raise ValueError("等待时间必须是有限的非负数")
+    if deadline is None:
+        if total_deadline is None or not isfinite(total_deadline) or total_deadline <= 0:
+            raise ValueError("total_deadline 必须是有限的正数")
+        deadline = clock() + total_deadline
+    elif total_deadline is not None or not isfinite(deadline):
+        raise ValueError("deadline 必须是有限值，且不能与 total_deadline 同时指定")
 
     stats = stats if stats is not None else TransportAttempts()
-    deadline = clock() + total_deadline
+    if clock() >= deadline:
+        raise ModelCallError("模型调用已达到传输总时限", code="timeout", retryable=False)
     backoff = min(base_delay, max_delay)
     for attempt in range(1, max_attempts + 1):
         stats.attempt_count += 1

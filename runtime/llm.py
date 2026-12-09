@@ -22,7 +22,7 @@ from .retry import TransportAttempts, call_with_retry
 _MAX_ATTEMPTS = 3
 _BASE_DELAY = 1.0
 _MAX_DELAY = 8.0
-_TOTAL_DEADLINE = 60.0
+CALL_TIMEOUT_SECONDS = 60.0
 
 _HTTP_ERROR_POLICIES: dict[int, tuple[ModelCallErrorCode, bool]] = {
     400: ("invalid_request", False),  # 请求格式或参数有误，需要修改请求。
@@ -39,40 +39,51 @@ _HTTP_ERROR_POLICIES: dict[int, tuple[ModelCallErrorCode, bool]] = {
 class OpenAIChatModel:
     """为一次运行保存模型配置，并提供符合 ModelCall 的调用入口。"""
 
-    def __init__(self, *, thinking: Literal["enabled", "disabled"] | None = None) -> None:
-        self._config = {
+    def __init__(
+        self,
+        *,
+        thinking: Literal["enabled", "disabled"] | None = None,
+        config: dict[str, str] | None = None,
+    ) -> None:
+        self._config = config.copy() if config is not None else {
             name: os.environ.get(name, "").strip()
             for name in ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL")
         }
         self.model = self._config["LLM_MODEL"] or None
         self.request_parameters = {"thinking": {"type": thinking} if thinking is not None else None}
         self.last_transport = TransportAttempts()
+        self.last_served_model: str | None = None
 
-    def __call__(self, messages: list[Message]) -> str:
+    def __call__(self, messages: list[Message], *, deadline: float | None = None) -> str:
         self.last_transport = TransportAttempts()
+        self.last_served_model = None
+        if deadline is None:
+            deadline = monotonic() + CALL_TIMEOUT_SECONDS
         base_url = _validate_config(self._config)
         extra_body = self.request_parameters if self.request_parameters["thinking"] is not None else None
 
         # 重试统一由 runtime 控制，避免 SDK 重试叠加、绕过预算和日志。
         with OpenAI(base_url=base_url, api_key=self._config["LLM_API_KEY"], max_retries=0) as client:
-            deadline = monotonic() + _TOTAL_DEADLINE
-
-            def request() -> str:
+            def request() -> tuple[str, str]:
                 remaining = deadline - monotonic()
                 if remaining <= 0:
-                    raise ModelCallError("模型调用已达到传输总时限", code="timeout", retryable=True)
-                return _complete(client, messages, self._config["LLM_MODEL"], extra_body, remaining, self.redact)
+                    raise ModelCallError("模型调用已达到传输总时限", code="timeout", retryable=False)
+                result = _complete(client, messages, self._config["LLM_MODEL"], extra_body, remaining, self.redact)
+                if monotonic() >= deadline:
+                    raise ModelCallError("模型响应超过传输总时限", code="timeout", retryable=False)
+                return result
 
-            return call_with_retry(
+            content, self.last_served_model = call_with_retry(
                 request,
                 max_attempts=_MAX_ATTEMPTS,
                 base_delay=_BASE_DELAY,
                 max_delay=_MAX_DELAY,
-                total_deadline=_TOTAL_DEADLINE,
+                deadline=deadline,
                 sleep=sleep,
                 clock=monotonic,
                 stats=self.last_transport,
             )
+            return content
 
     def redact(self, text: str) -> str:
         api_key = self._config["LLM_API_KEY"]
@@ -163,7 +174,7 @@ def _complete(
     extra_body: dict[str, object] | None,
     timeout: float,
     redact: Callable[[str], str],
-) -> str:
+) -> tuple[str, str]:
     try:
         completion = client.chat.completions.create(
             model=model,
@@ -195,4 +206,5 @@ def _complete(
             "模型接口响应的 choices[0].message.content 必须是字符串", code="invalid_response", retryable=False,
         )
     # 空字符串和纯空白交给 agent 校验，并按已有的 JSON 修复流程记录。
-    return content
+    reported_model = getattr(completion, "model", None)
+    return content, reported_model.strip() if isinstance(reported_model, str) and reported_model.strip() else model

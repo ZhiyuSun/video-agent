@@ -125,6 +125,47 @@ class RunEvalTest(unittest.TestCase):
         self.assertEqual(summary["failed"], 1)
         self.assertEqual(summary["execution_failures"], 1)
 
+    def test_records_both_serving_models_when_repair_switches_route(self):
+        case = load_cases()[1]
+        config = dict(CONFIG, LLM_FALLBACK_MODEL="backup-model")
+        responses = [chat_response("not json"), *([(503, {}, {})] * 3), chat_response(storyboard_output(case.seconds))]
+        with mock_transport(responses, config=config), redirect_stdout(StringIO()):
+            run_eval([case], repeat=1, thinking=None)
+
+        trial, = self.read_summary()["trials"]
+        self.assertEqual(trial["outcome"], "passed")
+        self.assertEqual(trial["model"], CONFIG["LLM_MODEL"])
+        self.assertEqual(trial["served_model"], "backup-model")
+        self.assertEqual(trial["round_served_models"], [CONFIG["LLM_MODEL"], "backup-model"])
+        run = json.loads((Path(trial["run_dir"]) / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["served_model"], "backup-model")
+        self.assertEqual([round_["served_route"] for round_ in run["round_transport"]], [1, 2])
+        self.assertEqual([route["error_codes"] for route in run["round_transport"][1]["routes"]], [
+            ["overloaded"] * 3, [None],
+        ])
+
+    def test_backup_authentication_error_aborts_batch(self):
+        config = dict(CONFIG, LLM_FALLBACK_MODEL="backup-model")
+        responses = [(503, {}, {})] * 3 + [(401, {}, {})]
+        with (
+            mock_transport(responses, config=config) as (_, requests, _),
+            patch.object(sys, "argv", ["run_eval", "--repeat", "3"]),
+            redirect_stderr(StringIO()),
+        ):
+            self.assertEqual(main(), 1)
+
+        self.assertEqual(len(requests), 4)
+        report = self.read_summary()
+        self.assertFalse(report["completed"])
+        self.assertEqual(report["abort_code"], "authentication")
+        trial, = report["trials"]
+        self.assertEqual(trial["round_error_codes"], [["authentication"]])
+        self.assertIsNone(trial["served_model"])
+        run = json.loads((Path(trial["run_dir"]) / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual([route["error_type"] for route in run["round_transport"][0]["routes"]], [
+            "overloaded", "authentication",
+        ])
+
     def test_missing_api_key_aborts_batch_and_exits_nonzero(self):
         config = {key: value for key, value in CONFIG.items() if key != "LLM_API_KEY"}
         stdout, stderr = StringIO(), StringIO()

@@ -61,6 +61,13 @@ class CLIRunTest(unittest.TestCase):
         self.assertEqual(run["round_durations_seconds"], [1.0] * rounds)
         self.assertEqual(len(run["round_transport"]), rounds)
 
+    def assert_transport(self, run, expected):
+        self.assertEqual(
+            [{name: round_[name] for name in ("attempt_count", "error_codes", "wait_seconds")}
+             for round_ in run["round_transport"]],
+            expected,
+        )
+
     def test_success_records_first_failure_and_successful_call_timing(self):
         too_fast = deepcopy(BICYCLE)
         too_fast["shots"][0]["narration"] *= 2
@@ -111,7 +118,7 @@ class CLIRunTest(unittest.TestCase):
         self.assertEqual(run["error_type"], "authentication")
         self.assertEqual(len(requests), 2)
         self.assertEqual(waits, [])
-        self.assertEqual(run["round_transport"], [
+        self.assert_transport(run, [
             {"attempt_count": 1, "error_codes": [None], "wait_seconds": 0.0},
             {"attempt_count": 1, "error_codes": ["authentication"], "wait_seconds": 0.0},
         ])
@@ -128,7 +135,7 @@ class CLIRunTest(unittest.TestCase):
         self.assertEqual(exit_code, 1)
         self.assert_run(run, "model_call_failed", 1, model=None)
         self.assertEqual(run["error_type"], "config_missing")
-        self.assertEqual(run["round_transport"], [{"attempt_count": 0, "error_codes": [], "wait_seconds": 0.0}])
+        self.assert_transport(run, [{"attempt_count": 0, "error_codes": [], "wait_seconds": 0.0}])
         self.assertEqual(json.loads((run_dir / "attempts.json").read_text(encoding="utf-8")), [])
 
     def test_transport_retries_have_a_separate_budget_per_generation_round(self):
@@ -143,7 +150,7 @@ class CLIRunTest(unittest.TestCase):
         self.assert_run(run, "success", 2)
         self.assertEqual([len(json.loads(request.content)["messages"]) for request in requests], [2, 2, 4, 4])
         self.assertEqual(waits, [2.0, 1.0])
-        self.assertEqual(run["round_transport"], [
+        self.assert_transport(run, [
             {"attempt_count": 2, "error_codes": ["rate_limited", None], "wait_seconds": 2.0},
             {"attempt_count": 2, "error_codes": ["overloaded", None], "wait_seconds": 1.0},
         ])

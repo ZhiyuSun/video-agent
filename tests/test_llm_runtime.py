@@ -30,7 +30,7 @@ def chat_response(content="{}", *, finish_reason="stop"):
 
 
 @contextmanager
-def mock_transport(outputs, *, deadline=60.0):
+def mock_transport(outputs, *, deadline=60.0, config=CONFIG, request_seconds=0.0):
     responses = iter(outputs)
     requests = []
     waits = []
@@ -42,7 +42,9 @@ def mock_transport(outputs, *, deadline=60.0):
         now += seconds
 
     def respond(request):
+        nonlocal now
         requests.append(request)
+        now += request_seconds
         response = next(responses)
         if isinstance(response, type) and issubclass(response, httpx.RequestError):
             raise response("test failure", request=request)
@@ -53,11 +55,11 @@ def mock_transport(outputs, *, deadline=60.0):
         return OpenAI(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(respond)))
 
     with (
-        patch.dict(os.environ, CONFIG, clear=True),
+        patch.dict(os.environ, config, clear=True),
         patch("runtime.llm.OpenAI", side_effect=client),
         patch("runtime.llm.sleep", side_effect=sleep),
         patch("runtime.llm.monotonic", side_effect=lambda: now),
-        patch("runtime.llm._TOTAL_DEADLINE", deadline),
+        patch("runtime.llm.CALL_TIMEOUT_SECONDS", deadline),
     ):
         yield OpenAIChatModel(), requests, waits
 
