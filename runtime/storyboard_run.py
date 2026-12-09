@@ -61,13 +61,19 @@ def run_storyboard(
     with (run_dir / "events.jsonl").open("a", encoding="utf-8") as stream:
         events = RunEventLog(stream, run_dir.name)
         events.append("run.started", {})
+        model = None
         try:
             model = ModelGateway("storyboard", thinking=thinking)
             run = _generate_and_write(topic, target_seconds, model, run_dir, events, started_at, started, clock)
         except BaseException as exc:
-            reason = "interrupted" if isinstance(exc, KeyboardInterrupt) else "unexpected_error"
             try:
-                events.append("run.failed", {"reason": reason})
+                if isinstance(exc, KeyboardInterrupt):
+                    events.append("run.failed", {"reason": "interrupted"})
+                else:
+                    events.append("run.failed", {
+                        "reason": "unexpected_error",
+                        "error_class": type(exc).__name__,
+                    }, redact=model.redact if model is not None else str)
             except Exception:
                 # 日志写入失败时，仍将触发失败的原始异常交给调用方。
                 exc.add_note("无法写入 run.failed 事件")
@@ -104,18 +110,18 @@ def _generate_and_write(
             round_durations.append(clock() - round_started)
             round_transport.append(model.last_transport)
 
-    def record_round(round_number: int, result: RoundResult | None) -> None:
-        data: dict[str, object] = {"round": round_number, "phase": "initial" if round_number == 1 else "repair"}
-        if result is None:
-            events.append("round.started", data)
-            return
-        events.append("round.finished", dict(
-            data,
-            result=result.status,
-            error_codes=result.error_codes,
-            duration_seconds=round_durations[-1],
-            served_model=round_transport[-1].served_model,
-        ), redact=model.redact)
+    def record_round_start(round_number: int) -> None:
+        events.append("round.started", {"round": round_number, "phase": "initial" if round_number == 1 else "repair"})
+
+    def record_round_end(round_number: int, result: RoundResult) -> None:
+        events.append("round.finished", {
+            "round": round_number,
+            "phase": "initial" if round_number == 1 else "repair",
+            "result": result.status,
+            "error_codes": result.error_codes,
+            "duration_seconds": round_durations[-1],
+            "served_model": round_transport[-1].served_model,
+        }, redact=model.redact)
 
     error_type: ModelCallErrorCode | None = None
     last_round_error_codes = None
@@ -123,7 +129,9 @@ def _generate_and_write(
     error_message = None
     status: RunStatus
     try:
-        result = generate_storyboard_with_attempts(topic, target_seconds, timed_call, on_round=record_round)
+        result = generate_storyboard_with_attempts(
+            topic, target_seconds, timed_call, on_round_start=record_round_start, on_round_end=record_round_end,
+        )
     except (StoryboardGenerationError, StoryboardModelCallError) as exc:
         if isinstance(exc, StoryboardModelCallError):
             status = "model_call_failed"

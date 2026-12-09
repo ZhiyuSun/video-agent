@@ -42,7 +42,7 @@ class RoundResult:
     error_codes: tuple[str, ...] = ()
 
 
-def _ignore_round(round_number: int, result: RoundResult | None) -> None:
+def _ignore_round(round_number: int, result: RoundResult | None = None) -> None:
     pass
 
 
@@ -99,9 +99,10 @@ def generate_storyboard_with_attempts(
     call_model: ModelCall,
     max_repairs: int = 2,
     *,
-    on_round: Callable[[int, RoundResult | None], None] = _ignore_round,
+    on_round_start: Callable[[int], None] = _ignore_round,
+    on_round_end: Callable[[int, RoundResult], None] = _ignore_round,
 ) -> StoryboardGenerationResult:
-    """生成分镜。max_repairs 只计修复轮，on_round 收到 None 表示一轮开始。"""
+    """生成分镜，并通过回调报告每轮开始和已知结果。max_repairs 只计修复轮。"""
     if not is_valid_target_seconds(target_seconds):
         raise TypeError("target_seconds 必须是正整数")
     if type(max_repairs) is not int or max_repairs < 0:
@@ -113,16 +114,16 @@ def generate_storyboard_with_attempts(
     max_calls = max_repairs + 1
 
     for attempt in range(1, max_calls + 1):
-        on_round(attempt, None)
+        on_round_start(attempt)
         try:
             raw_output = call_model([message.copy() for message in messages])
         except ModelCallError as exc:
-            on_round(attempt, RoundResult("model_call_failed", (exc.code,)))
+            on_round_end(attempt, RoundResult("model_call_failed", (exc.code,)))
             raise StoryboardModelCallError(exc, attempts, prompt) from exc
         validation = validate_storyboard(raw_output, target_seconds)
         if validation.valid:
             assert validation.storyboard is not None
-            on_round(attempt, RoundResult("valid"))
+            on_round_end(attempt, RoundResult("valid"))
             return StoryboardGenerationResult(validation.storyboard, attempts, prompt)
 
         issues = [
@@ -145,7 +146,7 @@ def generate_storyboard_with_attempts(
                 error_codes=list(dict.fromkeys(issue["code"] for issue in validation.issues)),
             )
         )
-        on_round(attempt, RoundResult("invalid", tuple(attempts[-1].error_codes)))
+        on_round_end(attempt, RoundResult("invalid", tuple(attempts[-1].error_codes)))
         if attempt == max_calls:
             break
 
