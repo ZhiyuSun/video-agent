@@ -1,0 +1,149 @@
+"""运行单次分镜生成并记录产物，供 CLI 和评测共用。"""
+
+import json
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from time import perf_counter
+from typing import Literal
+
+from agent.generation import (
+    StoryboardGenerationError,
+    StoryboardModelCallError,
+    generate_storyboard_with_attempts,
+)
+from llm_types import Message, ModelCallErrorCode
+from schemas import Storyboard
+
+from .llm import OpenAIChatModel
+from .retry import TransportAttempts
+
+
+RunStatus = Literal["success", "repair_exhausted", "model_call_failed"]
+
+
+@dataclass(frozen=True)
+class StoryboardRun:
+    status: RunStatus
+    round_count: int
+    round_error_codes: list[list[str]]
+    run_dir: Path
+    storyboard: Storyboard | None
+    error_message: str | None
+    error_type: ModelCallErrorCode | None
+    model: str | None
+    prompt_version: str
+    prompt_fingerprint: str
+
+    @property
+    def repair_rounds(self) -> int:
+        return self.round_count - 1
+
+
+def _redact_text_values(value: object, redact: Callable[[str], str]) -> object:
+    # 在编码 JSON 前处理文本字段，连模型原始输出的预览也不会回显密钥。
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, dict):
+        return {key: _redact_text_values(item, redact) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_redact_text_values(item, redact) for item in value]
+    return value
+
+
+def run_storyboard(
+    topic: str,
+    target_seconds: int,
+    *,
+    thinking: Literal["enabled", "disabled"] | None = None,
+    clock: Callable[[], float] = perf_counter,
+) -> StoryboardRun:
+    """生成一次分镜并写入与 CLI 一致的运行产物。"""
+    started_at = datetime.now(timezone.utc)
+    started = clock()
+    model = OpenAIChatModel(thinking=thinking)
+    round_durations: list[float] = []
+    round_transport: list[TransportAttempts] = []
+
+    def timed_call(messages: list[Message]) -> str:
+        round_started = clock()
+        try:
+            return model(messages)
+        finally:
+            # 失败的模型调用也占一轮，并记录其耗时。
+            round_durations.append(clock() - round_started)
+            round_transport.append(model.last_transport)
+
+    error_type: ModelCallErrorCode | None = None
+    last_round_error_codes = None
+    storyboard = None
+    error_message = None
+    status: RunStatus
+    try:
+        result = generate_storyboard_with_attempts(topic, target_seconds, timed_call)
+    except (StoryboardGenerationError, StoryboardModelCallError) as exc:
+        if isinstance(exc, StoryboardModelCallError):
+            status = "model_call_failed"
+            error_type = exc.code
+        else:
+            status = "repair_exhausted"
+            last_round_error_codes = exc.attempts[-1].error_codes
+        attempts = exc.attempts
+        prompt = exc.prompt
+        error_message = model.redact(str(exc))
+    else:
+        status = "success"
+        storyboard = result.storyboard
+        attempts = result.attempts
+        prompt = result.prompt
+
+    run = {
+        "status": status,
+        "topic": topic,
+        "target_seconds": target_seconds,
+        "prompt_version": prompt.version,
+        "prompt_fingerprint": prompt.fingerprint,
+        "model": model.model,
+        "request_parameters": model.request_parameters,
+        "started_at": started_at.isoformat(),
+        "duration_seconds": clock() - started,
+        "round_count": len(round_durations),
+        "round_durations_seconds": round_durations,
+        "round_transport": [asdict(transport) for transport in round_transport],
+    }
+    if error_type is not None:
+        run["error_type"] = error_type
+    if last_round_error_codes is not None:
+        run["last_round_error_codes"] = last_round_error_codes
+
+    timestamp = started_at.strftime("%Y%m%dT%H%M%S.%fZ")
+    run_dir = Path("runs") / timestamp
+    run_dir.mkdir(parents=True)
+    artifacts: dict[str, object] = {"attempts.json": [asdict(attempt) for attempt in attempts]}
+    if storyboard is not None:
+        artifacts["storyboard.json"] = storyboard.model_dump(mode="json")
+    artifacts["run.json"] = run
+    for name, data in artifacts.items():
+        safe_data = _redact_text_values(data, model.redact)
+        content = json.dumps(safe_data, ensure_ascii=False, indent=2)
+        (run_dir / name).write_text(content + "\n", encoding="utf-8")
+
+    round_error_codes = [attempt.error_codes for attempt in attempts]
+    if status == "success":
+        round_error_codes.append([])
+    elif error_type is not None:
+        round_error_codes.append([error_type])
+
+    return StoryboardRun(
+        status=status,
+        round_count=len(round_durations),
+        round_error_codes=round_error_codes,
+        run_dir=run_dir,
+        storyboard=storyboard,
+        error_message=error_message,
+        error_type=error_type,
+        model=model.redact(model.model) if model.model is not None else None,
+        prompt_version=prompt.version,
+        prompt_fingerprint=prompt.fingerprint,
+    )
