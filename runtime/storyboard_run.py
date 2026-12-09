@@ -16,8 +16,7 @@ from agent.generation import (
 from llm_types import Message, ModelCallErrorCode
 from schemas import Storyboard
 
-from .llm import OpenAIChatModel
-from .retry import TransportAttempts
+from .gateway import GatewayTransport, ModelGateway
 
 
 RunStatus = Literal["success", "repair_exhausted", "model_call_failed"]
@@ -35,6 +34,8 @@ class StoryboardRun:
     model: str | None
     prompt_version: str
     prompt_fingerprint: str
+    served_model: str | None
+    round_served_models: list[str | None]
 
     @property
     def repair_rounds(self) -> int:
@@ -62,9 +63,9 @@ def run_storyboard(
     """生成一次分镜并写入与 CLI 一致的运行产物。"""
     started_at = datetime.now(timezone.utc)
     started = clock()
-    model = OpenAIChatModel(thinking=thinking)
+    model = ModelGateway("storyboard", thinking=thinking)
     round_durations: list[float] = []
-    round_transport: list[TransportAttempts] = []
+    round_transport: list[GatewayTransport] = []
 
     def timed_call(messages: list[Message]) -> str:
         round_started = clock()
@@ -98,6 +99,8 @@ def run_storyboard(
         attempts = result.attempts
         prompt = result.prompt
 
+    round_served_models = [transport.served_model for transport in round_transport]
+    served_model = round_served_models[-1]
     run = {
         "status": status,
         "topic": topic,
@@ -105,6 +108,7 @@ def run_storyboard(
         "prompt_version": prompt.version,
         "prompt_fingerprint": prompt.fingerprint,
         "model": model.model,
+        "served_model": served_model,
         "request_parameters": model.request_parameters,
         "started_at": started_at.isoformat(),
         "duration_seconds": clock() - started,
@@ -146,4 +150,6 @@ def run_storyboard(
         model=model.redact(model.model) if model.model is not None else None,
         prompt_version=prompt.version,
         prompt_fingerprint=prompt.fingerprint,
+        served_model=model.redact(served_model) if served_model is not None else None,
+        round_served_models=[model.redact(name) if name is not None else None for name in round_served_models],
     )
