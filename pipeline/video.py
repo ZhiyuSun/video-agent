@@ -1,0 +1,54 @@
+"""依次从分镜生成图片、配音和 MP4。"""
+
+import argparse
+import sys
+from pathlib import Path
+
+import httpx
+
+from pipeline.artifacts import read_storyboard
+from pipeline.images import generate_run_images
+from pipeline.render import render_run
+from pipeline.voice import generate_run_voice
+from tools.ffmpeg import FFmpeg, FFmpegError
+from tools.image import MiniMaxImageTool
+from tools.minimax import MiniMaxError
+from tools.tts import MiniMaxTTSTool
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("run_dir", type=Path, help="包含 storyboard.json 的运行目录")
+    parser.add_argument("--font", type=Path, help="用于烧录字幕的 CJK 字体文件")
+    args = parser.parse_args(argv)
+
+    try:
+        storyboard = read_storyboard(args.run_dir)
+        renderer = FFmpeg(args.run_dir, font_path=args.font)
+        renderer.check_requirements()
+        run_dir = renderer.run_dir
+        for name in ("images", "images.json", "audio", "voice.json", "segments", "final.mp4"):
+            renderer.path_in_run(run_dir / name)
+        renderer.path_in_run(run_dir / "render.json").unlink(missing_ok=True)
+
+        with httpx.Client(timeout=httpx.Timeout(90.0, connect=10.0)) as client:
+            image_tool = MiniMaxImageTool.from_env(client=client)
+            voice_tool = MiniMaxTTSTool.from_env(client=client)
+            if not generate_run_images(run_dir, storyboard=storyboard, tool=image_tool):
+                print(f"出图失败，记录见 {run_dir / 'images.json'}", file=sys.stderr)
+                return 1
+            if not generate_run_voice(run_dir, storyboard=storyboard, tool=voice_tool):
+                print(f"配音失败，记录见 {run_dir / 'voice.json'}", file=sys.stderr)
+                return 1
+
+        result = render_run(storyboard, renderer=renderer)
+    except (FFmpegError, MiniMaxError, OSError, ValueError) as exc:
+        print(f"成片失败：{exc}", file=sys.stderr)
+        return 1
+
+    print(f"成片 {result['actual_duration_seconds']:.3f} 秒，文件见 {run_dir / result['path']}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

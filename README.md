@@ -120,3 +120,22 @@ python -m pipeline.voice runs/<run_id>
 
 只有业务码 1002、1039 会重试，最多两次。遇到其他工具错误会记录该镜失败并继续，
 有任一镜失败时命令退出 1。重新运行会重新请求合成，可能再次计费。
+
+## 从分镜生成 MP4
+
+需要 PATH 中的 `ffmpeg`（含 `libx264`、AAC 和 `zoompan`）及 `ffprobe`。
+字幕使用系统 CJK 字体。未能自动找到时，用 `--font /path/to/NotoSansCJK-Regular.ttc` 指定字体。
+
+```bash
+python -m pipeline.video runs/<run_id>
+```
+
+命令依次生成图片、配音、合成，任一步失败即以非零状态退出。**重新运行会再次调用 MiniMax，
+出图和配音可能再次计费。** 已有图片和音频时，可用
+`python -m pipeline.render runs/<run_id>` 只做本地合成。
+
+每镜时长取分镜秒数和本地 MP3 时长的较大值，再向上对齐到 25 fps 的整帧。
+图像放大后用 `zoompan` 做推近，短于画面的配音补静音。旁白用 CJK 字体画成透明 PNG，
+再叠加到画面上。片段保存为 `segments/shot_01.mp4` 等文件，随后拼接成 `final.mp4`。
+`ffprobe` 确认成片同时具有音频流和视频流，且与各镜渲染时长之和相差不超过 0.3 秒后，
+才写入标记成功的 `render.json`，其中记录分镜时长、音频时长、渲染计划、成片时长和 SHA-256。
