@@ -13,9 +13,11 @@ from openai import (
 )
 from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
 from openai.types.chat.chat_completion import Choice
+from openai.types.completion_usage import CompletionUsage
 
 from llm_types import Message, ModelCallError as ModelCallError, ModelCallErrorCode
 
+from .pricing import AttemptBilling, TokenUsage, estimate_cost_usd
 from .retry import TransportAttempts, call_with_retry
 
 
@@ -36,6 +38,10 @@ _HTTP_ERROR_POLICIES: dict[int, tuple[ModelCallErrorCode, bool]] = {
 }
 
 
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 class OpenAIChatModel:
     """为一次运行保存模型配置，并提供符合 ModelCall 的调用入口。"""
 
@@ -44,22 +50,27 @@ class OpenAIChatModel:
         *,
         thinking: Literal["enabled", "disabled"] | None = None,
         config: dict[str, str] | None = None,
+        utc_clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._config = config.copy() if config is not None else {
             name: os.environ.get(name, "").strip()
             for name in ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL")
         }
         self.model = self._config["LLM_MODEL"] or None
+        self._utc_clock = utc_clock if utc_clock is not None else _utc_now
         self.request_parameters = {"thinking": {"type": thinking} if thinking is not None else None}
         self.last_transport = TransportAttempts()
         self.last_served_model: str | None = None
+        self.last_billing: list[AttemptBilling] = []
 
     def __call__(self, messages: list[Message], *, deadline: float | None = None) -> str:
         self.last_transport = TransportAttempts()
         self.last_served_model = None
+        self.last_billing = []
         if deadline is None:
             deadline = monotonic() + CALL_TIMEOUT_SECONDS
         base_url = _validate_config(self._config)
+        requested_model = self._config["LLM_MODEL"]
         extra_body = self.request_parameters if self.request_parameters["thinking"] is not None else None
 
         # 重试统一由 runtime 控制，避免 SDK 重试叠加、绕过预算和日志。
@@ -68,7 +79,19 @@ class OpenAIChatModel:
                 remaining = deadline - monotonic()
                 if remaining <= 0:
                     raise ModelCallError("模型调用已达到传输总时限", code="timeout", retryable=False)
-                return _complete(client, messages, self._config["LLM_MODEL"], extra_body, remaining, self.redact)
+                requested_at = self._utc_clock().astimezone(timezone.utc)
+                usage = None
+                try:
+                    completion, usage = _complete(
+                        client, messages, requested_model, extra_body, remaining, self.redact,
+                    )
+                    return _read_completion(completion, requested_model)
+                finally:
+                    # SDK 出错时服务端仍可能计费，拿不到用量就记未知。
+                    self.last_billing.append(AttemptBilling(
+                        requested_at_utc=requested_at.isoformat(), model=requested_model, usage=usage,
+                        cost_usd=estimate_cost_usd(requested_model, usage, requested_at=requested_at),
+                    ))
 
             content, self.last_served_model = call_with_retry(
                 request,
@@ -171,7 +194,7 @@ def _complete(
     extra_body: dict[str, object] | None,
     timeout: float,
     redact: Callable[[str], str],
-) -> tuple[str, str]:
+) -> tuple[ChatCompletion, TokenUsage | None]:
     try:
         completion = client.chat.completions.create(
             model=model,
@@ -182,7 +205,10 @@ def _complete(
         )
     except APIError as exc:
         raise _classify_api_error(exc, redact) from None
+    return completion, _token_usage(getattr(completion, "usage", None))
 
+
+def _read_completion(completion: ChatCompletion, model: str) -> tuple[str, str]:
     choices = getattr(completion, "choices", None)
     if not isinstance(completion, ChatCompletion) or not isinstance(choices, list) or not choices:
         raise ModelCallError("模型接口响应缺少 choices[0]", code="invalid_response", retryable=False)
@@ -204,4 +230,33 @@ def _complete(
         )
     # 空字符串和纯空白交给 agent 校验，并按已有的 JSON 修复流程记录。
     reported_model = getattr(completion, "model", None)
-    return content, reported_model.strip() if isinstance(reported_model, str) and reported_model.strip() else model
+    served_model = reported_model.strip() if isinstance(reported_model, str) and reported_model.strip() else model
+    return content, served_model
+
+
+def _token_count(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _token_usage(value: object) -> TokenUsage | None:
+    if not isinstance(value, CompletionUsage):
+        return None
+    prompt = _token_count(getattr(value, "prompt_tokens", None))
+    hit = _token_count(getattr(value, "prompt_cache_hit_tokens", None))
+    miss = _token_count(getattr(value, "prompt_cache_miss_tokens", None))
+    # 优先采用 DeepSeek 原生字段，兼容只返回 OpenAI 缓存明细的接口。
+    if hit is None and miss is None:
+        details = getattr(value, "prompt_tokens_details", None)
+        hit = _token_count(getattr(details, "cached_tokens", None))
+    if prompt is not None:
+        if hit is not None and miss is None:
+            miss = _token_count(prompt - hit)
+        elif miss is not None and hit is None:
+            hit = _token_count(prompt - miss)
+        if hit is not None and miss is not None and hit + miss != prompt:
+            hit = miss = None
+    return TokenUsage(
+        hit=hit, miss=miss,
+        output=_token_count(getattr(value, "completion_tokens", None)),
+        reasoning=_token_count(getattr(getattr(value, "completion_tokens_details", None), "reasoning_tokens", None)),
+    )

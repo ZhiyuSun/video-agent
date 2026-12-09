@@ -22,11 +22,18 @@ CONFIG = {
     "LLM_MODEL": "test-model",
 }
 MESSAGES: list[Message] = [{"role": "user", "content": "写一份分镜"}]
+DEEPSEEK_USAGE = {
+    "prompt_tokens": 100, "prompt_cache_hit_tokens": 40, "prompt_cache_miss_tokens": 60,
+    "completion_tokens": 20, "total_tokens": 120, "completion_tokens_details": {"reasoning_tokens": 5},
+}
 
 
-def chat_response(content="{}", *, finish_reason="stop"):
+def chat_response(content="{}", *, finish_reason="stop", usage=None):
     choice = {"finish_reason": finish_reason, "message": {"role": "assistant", "content": content}}
-    return 200, {"choices": [choice]}, {}
+    body = {"choices": [choice]}
+    if usage is not None:
+        body["usage"] = usage
+    return 200, body, {}
 
 
 @contextmanager
@@ -65,6 +72,44 @@ def mock_transport(outputs, *, deadline=60.0, config=CONFIG, request_seconds=0.0
 
 
 class LLMRuntimeTest(unittest.TestCase):
+    def test_usage_and_cost_are_unknown_when_response_has_no_usage(self):
+        with mock_transport([chat_response()], config=dict(CONFIG, LLM_MODEL="deepseek-flash")) as (model, _, _):
+            self.assertEqual(model(MESSAGES), "{}")
+
+        attempt, = model.last_billing
+        self.assertIsNone(attempt.usage)
+        self.assertIsNone(attempt.cost_usd)
+
+    def test_deepseek_fields_and_request_time_determine_cost(self):
+        before_peak = datetime(2026, 12, 7, 0, 59, 59, tzinfo=timezone.utc)
+        peak = datetime(2026, 12, 7, 1, 0, tzinfo=timezone.utc)
+        usage = dict(DEEPSEEK_USAGE, prompt_tokens_details={"cached_tokens": 0})
+        times = iter([before_peak, peak])
+        with mock_transport(
+            [(503, {}, {}), chat_response(usage=usage)], config=dict(CONFIG, LLM_MODEL="deepseek-flash"),
+        ):
+            model = OpenAIChatModel(utc_clock=lambda: next(times))
+            self.assertEqual(model(MESSAGES), "{}")
+
+        failed, succeeded = model.last_billing
+        self.assertEqual(failed.requested_at_utc, before_peak.isoformat())
+        self.assertIsNone(failed.cost_usd)
+        self.assertEqual(succeeded.requested_at_utc, peak.isoformat())
+        self.assertEqual((succeeded.usage.hit, succeeded.usage.miss, succeeded.usage.output, succeeded.usage.reasoning),
+                         (40, 60, 20, 5))
+        self.assertEqual(succeeded.cost_usd, 0.00004224)
+
+    def test_truncated_response_retains_reported_usage(self):
+        response = chat_response(finish_reason="length", usage=DEEPSEEK_USAGE)
+        with mock_transport([response], config=dict(CONFIG, LLM_MODEL="deepseek-flash")):
+            model = OpenAIChatModel(utc_clock=lambda: datetime(2026, 12, 7, tzinfo=timezone.utc))
+            with self.assertRaises(ModelCallError) as caught:
+                model(MESSAGES)
+
+        self.assertEqual(caught.exception.code, "truncated")
+        attempt, = model.last_billing
+        self.assertEqual(attempt.cost_usd, 0.00002112)
+
     def call_with_response(self, status_code: int, body: dict, *, thinking=None) -> str:
         def respond(request: httpx.Request) -> httpx.Response:
             self.assertEqual(request.method, "POST")

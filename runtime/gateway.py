@@ -7,6 +7,7 @@ from typing import Literal
 from llm_types import Message, ModelCallError, ModelCallErrorCode
 
 from . import llm
+from .pricing import AttemptBilling
 from .retry import TransportAttempts
 
 
@@ -31,6 +32,7 @@ class RouteTransport(TransportAttempts):
     route: int
     model: str | None
     error_type: ModelCallErrorCode | None = None
+    billing_attempts: list[AttemptBilling] = field(default_factory=list)
 
 
 @dataclass
@@ -82,6 +84,7 @@ class ModelGateway:
                 transport.routes.append(RouteTransport(
                     route=index, model=route.model, error_type=error_type,
                     attempt_count=stats.attempt_count, error_codes=stats.error_codes, wait_seconds=stats.wait_seconds,
+                    billing_attempts=route.last_billing,
                 ))
                 transport.attempt_count += stats.attempt_count
                 transport.error_codes.extend(stats.error_codes)
