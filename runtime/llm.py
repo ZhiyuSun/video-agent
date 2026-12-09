@@ -68,10 +68,7 @@ class OpenAIChatModel:
                 remaining = deadline - monotonic()
                 if remaining <= 0:
                     raise ModelCallError("模型调用已达到传输总时限", code="timeout", retryable=False)
-                result = _complete(client, messages, self._config["LLM_MODEL"], extra_body, remaining, self.redact)
-                if monotonic() >= deadline:
-                    raise ModelCallError("模型响应超过传输总时限", code="timeout", retryable=False)
-                return result
+                return _complete(client, messages, self._config["LLM_MODEL"], extra_body, remaining, self.redact)
 
             content, self.last_served_model = call_with_retry(
                 request,

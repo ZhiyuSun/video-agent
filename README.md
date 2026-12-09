@@ -50,7 +50,9 @@ python cli.py "为什么自行车骑起来不会倒？" --seconds 20
 
 `round_transport` 与 `round_durations_seconds` 按轮对应，记录该轮的 `attempt_count`、按尝试顺序排列的 `error_codes`（`null` 代表成功）和累计等待秒数 `wait_seconds`。`routes` 按顺序保留各路由的配置模型、传输尝试、等待时间和终止错误码。`served_route` 从 1 开始编号，`served_model` 优先采用接口返回的模型名，缺失时使用该路由配置的模型名。顶层 `model` 是配置的主模型，`served_model` 是最后一轮的实际回答模型。最后一轮调用失败时，顶层 `served_model` 为 `null`。
 
-每轮主备共用一个 60 秒截止时间，每条路由最多发起 3 次传输尝试，单次等待最多 8 秒。`Retry-After` 或 `retry-after-ms` 超过等待上限或剩余时间时，该路由停止重试。主路由结束后，限流、过载、超时、网络故障或响应结构异常可以触发切换，备用路由只使用剩余时间。超时返回的正文会被丢弃。同步 HTTP 超时按网络阶段生效，正在执行的请求可能晚于截止时间返回。Agent 内容修复轮数独立计算。SDK 保持 `max_retries=0`，由 runtime 统一控制重试和记录。
+每轮主备共用一个 60 秒截止时间，每条路由最多发起 3 次传输尝试，单次等待最多 8 秒。`Retry-After` 或 `retry-after-ms` 超过等待上限或剩余时间时，该路由停止重试。主路由结束后，限流、过载、超时、网络故障或响应结构异常可以触发切换，备用路由只使用剩余时间。达到截止时间后停止发起新的尝试，在途请求成功返回的正文仍交给 Agent 校验。Agent 内容修复轮数独立计算。SDK 保持 `max_retries=0`，由 runtime 统一控制重试和记录。
+
+HTTPX 的读取超时约束等待下一块数据的时间。DeepSeek 非流式请求在等待开始推理时会持续收到保活空行，10 分钟仍未开始推理才关闭连接。只要空行在每次读取超时前抵达，单次 HTTP 请求就可能持续远超 60 秒。整次调用的硬时限和在途请求取消留到 2-5 实现。参见 [DeepSeek 限速与隔离](https://api-docs.deepseek.com/zh-cn/quick_start/rate_limit/#请求保活机制) 和 [HTTPX 超时文档](https://www.python-httpx.org/advanced/timeouts/#fine-tuning-the-configuration)。
 
 主备均失败时，上抛最后一条已执行路由的原始错误，较早路由的错误仍保存在 `round_transport`。例如主路由过载且备用路由认证失败时，最终错误码为 `authentication`，评测会中止批次。
 

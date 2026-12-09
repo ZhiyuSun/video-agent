@@ -128,17 +128,29 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(len(gateway.last_transport.routes), 1)
 
     def test_expired_deadline_does_not_start_backup(self):
-        for response, code in [(OVERLOADED, "overloaded"), (chat_response(), "timeout")]:
-            with self.subTest(code=code), mock_transport(
-                [response], config=FALLBACK_CONFIG, deadline=3, request_seconds=3,
-            ) as (_, requests, waits):
-                gateway = ModelGateway("storyboard")
-                with self.assertRaises(ModelCallError) as caught:
-                    gateway(MESSAGES)
-                self.assertEqual(caught.exception.code, code)
-                self.assertEqual(len(requests), 1)
-                self.assertEqual(waits, [])
-                self.assertEqual(len(gateway.last_transport.routes), 1)
+        with mock_transport(
+            [OVERLOADED], config=FALLBACK_CONFIG, deadline=3, request_seconds=3,
+        ) as (_, requests, waits):
+            gateway = ModelGateway("storyboard")
+            with self.assertRaises(ModelCallError) as caught:
+                gateway(MESSAGES)
+        self.assertEqual(caught.exception.code, "overloaded")
+        self.assert_request_models(requests, ["test-model"])
+        self.assertEqual(waits, [])
+        self.assertEqual(len(gateway.last_transport.routes), 1)
+
+    def test_successful_response_is_used_after_deadline(self):
+        with mock_transport(
+            [chat_response("completed reply")], config=FALLBACK_CONFIG, deadline=3, request_seconds=4,
+        ) as (_, requests, waits):
+            gateway = ModelGateway("storyboard")
+            self.assertEqual(gateway(MESSAGES), "completed reply")
+
+        self.assert_request_models(requests, ["test-model"])
+        self.assertEqual(requests[0].extensions["timeout"]["read"], 3)
+        self.assertEqual(waits, [])
+        self.assertEqual(gateway.last_transport.error_codes, [None])
+        self.assertEqual(gateway.last_transport.served_route, 1)
 
     def test_backup_never_sleeps_past_shared_deadline(self):
         responses = [OVERLOADED] * 3 + [(504, {}, {})]
