@@ -1,27 +1,15 @@
 """按分镜生成 16:9 PNG，并逐镜落盘记录。"""
 
 import argparse
-import json
 import sys
 from dataclasses import asdict
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 import httpx
 
+from pipeline.artifacts import read_storyboard, write_atomic, write_shot_manifest
 from schemas import Storyboard
 from tools.image import MODEL, ImageMetadata, ImageToolError, MiniMaxImageTool
-
-
-def _write_atomic(path: Path, content: bytes) -> None:
-    with NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
-        temporary_path = Path(temporary.name)
-        try:
-            temporary.write(content)
-            temporary.close()
-            temporary_path.replace(path)
-        finally:
-            temporary_path.unlink(missing_ok=True)
 
 
 def generate_run_images(run_dir: Path, *, storyboard: Storyboard, tool: MiniMaxImageTool) -> bool:
@@ -45,13 +33,13 @@ def generate_run_images(run_dir: Path, *, storyboard: Storyboard, tool: MiniMaxI
                 http_status=exc.http_status, **asdict(metadata),
             )
         else:
-            _write_atomic(path, result.content)
+            write_atomic(path, result.content)
             record.update(
                 status="success", path=path.relative_to(run_dir).as_posix(), **asdict(result.metadata)
             )
 
         records.append(record)
-        _write_atomic(manifest, (json.dumps({"shots": records}, ensure_ascii=False, indent=2) + "\n").encode())
+        write_shot_manifest(manifest, records)
 
     return all_succeeded
 
@@ -62,10 +50,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        data = json.loads((args.run_dir / "storyboard.json").read_text(encoding="utf-8"))
-        if not isinstance(data, dict) or type(data.get("total_seconds")) is not int or data["total_seconds"] <= 0:
-            parser.error("storyboard.json 缺少有效的 total_seconds")
-        storyboard = Storyboard.model_validate(data, context={"target_seconds": data["total_seconds"]})
+        storyboard = read_storyboard(args.run_dir)
     except (OSError, ValueError) as exc:
         parser.error(f"无法读取分镜（{type(exc).__name__}）")
 
