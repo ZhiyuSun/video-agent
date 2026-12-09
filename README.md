@@ -102,3 +102,21 @@ python -m pipeline.images runs/<run_id>
 MiniMax 明确返回 1002 时最多重试两次，分别等待 1 秒、2 秒。请求超时或断网
 可能已生成并扣费，程序不会自动重发。图片已生成但下载失败时，仍记录该次生成的
 估算费用和 trace ID。站点未知或生成费用无法确认时，两个费用字段均为 `null`。
+
+## 逐镜配音
+
+沿用出图的 `MINIMAX_API_KEY` 和 `MINIMAX_BASE_URL`，运行：
+
+```bash
+python -m pipeline.voice runs/<run_id>
+```
+
+每镜使用 `speech-2.8-turbo` 和固定音色 `Chinese (Mandarin)_Lyrical_Voice`。
+同步接口把 MP3 用 hex 放进响应，解码后保存为 `audio/shot_01.mp3` 等文件。
+`voice.json` 记录分镜秒数、MiniMax 返回的音频时长和差值
+`delta_seconds = actual_seconds - storyboard_seconds`。正值表示配音比镜头长。
+费用按站点标价和 MiniMax 返回的 `usage_characters` 计算，缺用量或站点价格时
+`cost` 和 `currency` 为 `null`。[MiniMax 同步语音合成](https://platform.minimax.cn/docs/api-reference/speech-t2a-http)
+
+只有业务码 1002、1039 会重试，最多两次。遇到其他工具错误会记录该镜失败并继续，
+有任一镜失败时命令退出 1。重新运行会重新请求合成，可能再次计费。
