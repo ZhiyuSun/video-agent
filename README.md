@@ -4,7 +4,7 @@
 
 流程：主题 → LLM 生成结构化分镜 → 校验/修复 → 每镜配图（Ken Burns 推拉）+ TTS 配音 → 烧录字幕 → 合成 MP4。
 
-当前分镜生成链路的分层和调用顺序见 [架构说明](docs/architecture.md)。
+分镜生成链路的分层和调用顺序见 [架构演进](docs/architecture/README.md)，每个阶段一份快照。
 
 ## 目录
 

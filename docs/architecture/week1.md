@@ -1,10 +1,19 @@
 # 第 1 周架构：分镜生成链路
 
-本文说明一次分镜生成从入口到模型、再到落盘记录的完整链路。细节以代码为准，字段含义见 [README](../README.md)，校验与修复的取舍见 [结构化输出设计](design/structured-output.md)。
+> 快照：第 1 周结束时（2026-12-09）的架构。本文件不再随代码修改，后续变化写进新的阶段文件，见 [架构演进](README.md)。
+
+本文说明一次分镜生成从入口到模型、再到落盘记录的完整链路。细节以代码为准，字段含义见 [README](../../README.md)，校验与修复的取舍见 [结构化输出设计](../design/structured-output.md)。
 
 一句话：**Agent 层负责“结果对不对”，runtime 负责“调用稳不稳、花了多少、过程可查”。**
 
 ## 调用链
+
+![第 1 周架构图](week1.svg)
+
+实线是调用方向，虚线是旁路记录。颜色：灰色为入口，紫色为编排，蓝色为 Agent 层，青色为 runtime 层，珊瑚色为模型，橙色为记录与计价。`retry.py` 包在 `llm.py` 的单次请求外面，由 `llm.py` 调用，图中画在它下方。
+
+<details>
+<summary>Mermaid 源码</summary>
 
 ```mermaid
 flowchart TD
@@ -12,7 +21,7 @@ flowchart TD
     EVAL["evals/run_eval.py<br/>三主题 × N 次评测"] --> RUN
     RUN["runtime/storyboard_run.py<br/>共用编排入口 run_storyboard()"]
 
-    RUN -->|"注入 timed_call 和轮次回调"| AGENT
+    RUN -->|"注入 timed_call 和轮次回调"| GEN
 
     subgraph AGENT["Agent 层（agent/）"]
         direction TB
@@ -43,11 +52,25 @@ flowchart TD
     LLM -.->|"每次请求估算费用"| PRICE["pricing.py<br/>按请求模型和 UTC 时段计价<br/>缺用量或价格记 null"]
 
     RUN -.-> EVENTS["runs/#lt;run_id#gt;/events.jsonl<br/>边跑边追加的阶段事件"]
-    RUN -.-> RECORDS["runs/#lt;run_id#gt;/run.json、attempts.json、storyboard.json<br/>结果、每轮耗时、传输记录、成本"]
-    EVAL -.-> SUMMARY["runs/eval-#lt;时间戳#gt;/summary.json<br/>通过数、首轮通过、修复轮数、模型、prompt 版本、每次通过成本"]
+    RUN -.-> RECORDS["runs/#lt;run_id#gt;/run.json<br/>attempts.json、storyboard.json<br/>结果、每轮耗时、传输记录、成本"]
+    EVAL -.-> SUMMARY["runs/eval-#lt;时间戳#gt;/summary.json<br/>通过数、首轮通过、修复轮数<br/>模型、prompt 版本、每次通过成本"]
+    classDef entry fill:#E5E7EB,stroke:#6B7280,color:#111827
+    classDef orch fill:#EDE9FE,stroke:#7C3AED,color:#2E1065
+    classDef agent fill:#DBEAFE,stroke:#2563EB,color:#172554
+    classDef runtime fill:#CCFBF1,stroke:#0D9488,color:#042F2E
+    classDef model fill:#FFE4DE,stroke:#E8604C,color:#4A1209
+    classDef record fill:#FFEDD5,stroke:#EA580C,color:#431407
+    class CLI,EVAL entry
+    class RUN orch
+    class PROMPT,GEN,VAL,REP agent
+    class GW,LLM,RETRY runtime
+    class PRIMARY,FALLBACK model
+    class EVENTS,RECORDS,SUMMARY,PRICE record
+    style AGENT fill:#F5F9FF,stroke:#2563EB,color:#1E3A8A
+    style RT fill:#F2FDFB,stroke:#0D9488,color:#134E4A
 ```
 
-实线是调用方向，虚线是旁路记录。`retry.py` 包在 `llm.py` 的单次请求外面，由 `llm.py` 调用，图中画在它下方。
+</details>
 
 ## 各层职责
 
