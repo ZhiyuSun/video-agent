@@ -212,7 +212,7 @@ class CLIRunTest(unittest.TestCase):
         self.assertIs(raised.exception, error)
         run_dir, = Path("runs").iterdir()
         data = self.assert_events(run_dir, ["run.started", "round.started", "run.failed"])
-        self.assertEqual(data[-1], {"reason": "unexpected_error"})
+        self.assertEqual(data[-1], {"reason": "unexpected_error", "error_class": "ValueError"})
         self.assertNotIn(CONFIG["LLM_API_KEY"], (run_dir / "events.jsonl").read_text(encoding="utf-8"))
         self.assertFalse((run_dir / "run.json").exists())
 

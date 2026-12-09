@@ -51,7 +51,7 @@ python cli.py "为什么自行车骑起来不会倒？" --seconds 20
 CLI 和评测在运行开始时创建 `runs/<run_id>/events.jsonl`，每个阶段追加并刷新一行 JSON。每行包含目录名 `run_id`、从 0 连续递增的 `seq`、UTC 时间 `ts`、事件类型 `type` 和摘要 `data`。可以按 `seq` 从上次读到的位置继续读取。
 
 - `run.started` 表示运行已开始。`round.started` 和 `round.finished` 记录从 1 开始的轮次及阶段 `initial` 或 `repair`。轮次结束时记录校验或调用结果 `valid`、`invalid` 或 `model_call_failed`，以及错误码、模型调用耗时（秒）和实际响应模型。
-- 产物写完后追加 `run.completed` 或 `run.failed`。意外异常和 Ctrl+C 会先尝试记录 `run.failed`，原因分别为 `unexpected_error` 和 `interrupted`，再原样抛出异常。进程被强制终止时，可以用最后一条完整事件定位进度。
+- 产物写完后追加 `run.completed` 或 `run.failed`。意外异常和 Ctrl+C 会先尝试记录 `run.failed`，原因分别为 `unexpected_error` 和 `interrupted`，再原样抛出异常。`unexpected_error` 的 `error_class` 只记录异常类名。进程被强制终止时，可以用最后一条完整事件定位进度。
 - 事件只保存脱敏后的摘要，模型输出预览仍由 `attempts.json` 保存。
 
 `round_transport` 与 `round_durations_seconds` 按轮对应，记录该轮的 `attempt_count`、按尝试顺序排列的 `error_codes`（`null` 代表成功）和累计等待秒数 `wait_seconds`。`routes` 按顺序保留各路由的配置模型、传输尝试、等待时间和终止错误码。`served_route` 从 1 开始编号，`served_model` 优先采用接口返回的模型名，缺失时使用该路由配置的模型名。顶层 `model` 是配置的主模型，`served_model` 是最后一轮的实际回答模型。最后一轮调用失败时，顶层 `served_model` 为 `null`。
