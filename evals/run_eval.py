@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import sys
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -9,8 +10,18 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
+from llm_types import ModelCallErrorCode
 from runtime.storyboard_run import RunStatus, StoryboardRun, run_storyboard
 from schemas import max_narration_chars
+
+
+_BATCH_ABORT_CODES: frozenset[ModelCallErrorCode] = frozenset({
+    "config_missing", "config_invalid", "authentication", "insufficient_balance",
+})
+
+
+class EvalAborted(RuntimeError):
+    """模型配置或账户问题需要人工处理，剩余试验无法继续。"""
 
 
 class EvalCase(BaseModel):
@@ -40,6 +51,9 @@ class Trial:
     repair_rounds: int
     round_error_codes: list[list[str]]
     narration_fill: NarrationFillCheck | None
+    model: str | None
+    prompt_version: str
+    prompt_fingerprint: str
 
     @property
     def outcome(self) -> Literal["passed", "failed", "execution_failed"]:
@@ -69,8 +83,16 @@ def evaluate_trial(case: EvalCase, trial: int, result: StoryboardRun) -> Trial:
             fill_ratio >= case.min_narration_fill,
         )
     return Trial(
-        case.id, trial, str(result.run_dir), result.status,
-        result.repair_rounds, result.round_error_codes, check,
+        case_id=case.id,
+        trial=trial,
+        run_dir=str(result.run_dir),
+        status=result.status,
+        repair_rounds=result.repair_rounds,
+        round_error_codes=result.round_error_codes,
+        narration_fill=check,
+        model=result.model,
+        prompt_version=result.prompt_version,
+        prompt_fingerprint=result.prompt_fingerprint,
     )
 
 
@@ -84,6 +106,7 @@ def summarize_case(case: EvalCase, trials: list[Trial]) -> dict[str, int | float
         "failed": len(scored) - len(passed),
         "execution_failures": len(case_trials) - len(scored),
         "first_round_passed": sum(trial.repair_rounds == 0 for trial in passed),
+        "first_round_validated": sum(trial.status == "success" and trial.repair_rounds == 0 for trial in scored),
         "average_repair_rounds": sum(trial.repair_rounds for trial in scored) / len(scored) if scored else None,
     }
 
@@ -100,19 +123,28 @@ def run_eval(
     summary_path = summary_dir / "summary.json"
     trials: list[Trial] = []
     completed = False
+    abort_code: ModelCallErrorCode | None = None
     try:
         for case in cases:
             for trial in range(1, repeat + 1):
                 result = run_storyboard(case.topic, case.seconds, thinking=thinking)
                 trials.append(evaluate_trial(case, trial, result))
+                if result.error_type in _BATCH_ABORT_CODES:
+                    abort_code = result.error_type
+                    raise EvalAborted(f"评测已中止（{abort_code}） {result.error_message}。汇总见 {summary_path}")
         completed = True
     finally:
         # 代码或落盘异常会中止评测，但已完成的试验仍可复盘。
         summaries = [(case, summarize_case(case, trials)) for case in cases]
+        models = {trial.model for trial in trials}
+        prompt_versions = {trial.prompt_version for trial in trials}
         summary = {
             "completed": completed,
+            "abort_code": abort_code,
             "repeat": repeat,
             "thinking": thinking,
+            "model": next(iter(models)) if len(models) == 1 else None,
+            "prompt_version": next(iter(prompt_versions)) if len(prompt_versions) == 1 else None,
             "trials": [dict(asdict(trial), outcome=trial.outcome) for trial in trials],
             "cases": [dict(case.model_dump(), **counts) for case, counts in summaries],
         }
@@ -126,6 +158,7 @@ def run_eval(
             f"{case.id}（{case.seconds} 秒）"
             f" | 通过 {counts['passed']}/{scored}"
             f" | 首轮通过 {counts['first_round_passed']}/{scored}"
+            f" | 首轮过校验 {counts['first_round_validated']}/{scored}"
             f" | 平均修复轮数 {average_text}"
             f" | 执行失败 {counts['execution_failures']}"
         )
@@ -133,15 +166,20 @@ def run_eval(
     return summary_path
 
 
-def main() -> None:
+def main() -> int:
     parser = argparse.ArgumentParser(description="重复运行分镜评测并保存汇总")
     parser.add_argument("--repeat", type=int, required=True, help="每题运行次数")
     parser.add_argument("--thinking", choices=("enabled", "disabled"), help="显式设置 DeepSeek 思考模式")
     args = parser.parse_args()
     if args.repeat <= 0:
         parser.error("--repeat 必须是正整数")
-    run_eval(load_cases(), repeat=args.repeat, thinking=args.thinking)
+    try:
+        run_eval(load_cases(), repeat=args.repeat, thinking=args.thinking)
+    except EvalAborted as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

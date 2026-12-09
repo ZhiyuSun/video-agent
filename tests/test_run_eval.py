@@ -5,7 +5,7 @@ import os
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -40,34 +40,38 @@ class RunEvalTest(unittest.TestCase):
         self.assertEqual([case.seconds for case in cases], [20, 8, 36])
         valid = chat_response(storyboard_output(20, "水" * 60))
         invalid = chat_response("not json")
-        unavailable = (401, {}, {})
+        overloaded = (503, {}, {})
+        timeout = (504, {}, {})
         responses = [
             valid, invalid, valid,
             *([invalid] * 6),
-            unavailable, unavailable,
+            *([overloaded] * 3), *([timeout] * 3),
         ]
         stdout = StringIO()
         with (
+            mock_transport(responses) as (_, requests, waits),
             patch.dict(os.environ, CONFIG, clear=True),
             patch.object(sys, "argv", ["run_eval", "--repeat", "2", "--thinking", "disabled"]),
-            mock_transport(responses) as (_, requests, waits),
             redirect_stdout(stdout),
         ):
-            main()
+            self.assertEqual(main(), 0)
 
         report = self.read_summary()
         self.assertTrue(report["completed"])
+        self.assertIsNone(report["abort_code"])
         self.assertEqual(report["repeat"], 2)
         self.assertEqual(report["thinking"], "disabled")
-        self.assertEqual(len(requests), 11)
-        self.assertEqual(waits, [])
+        self.assertEqual(report["model"], CONFIG["LLM_MODEL"])
+        self.assertEqual(report["prompt_version"], "v1")
+        self.assertEqual(len(requests), 15)
+        self.assertEqual(waits, [1.0, 2.0, 1.0, 2.0])
         fields = ("scored", "passed", "failed", "first_round_passed", "average_repair_rounds", "execution_failures")
         self.assertEqual(
             [tuple(case[field] for field in fields) for case in report["cases"]],
             [(2, 2, 0, 1, 0.5, 0), (2, 0, 2, 0, 2.0, 0), (0, 0, 0, 0, None, 2)],
         )
-        self.assertIn("通过 2/2 | 首轮通过 1/2 | 平均修复轮数 0.50 | 执行失败 0", stdout.getvalue())
-        self.assertIn("通过 0/0 | 首轮通过 0/0 | 平均修复轮数 — | 执行失败 2", stdout.getvalue())
+        self.assertIn("通过 2/2 | 首轮通过 1/2 | 首轮过校验 1/2 | 平均修复轮数 0.50 | 执行失败 0", stdout.getvalue())
+        self.assertIn("通过 0/0 | 首轮通过 0/0 | 首轮过校验 0/0 | 平均修复轮数 — | 执行失败 2", stdout.getvalue())
 
         trials = report["trials"]
         self.assertEqual([trial["case_id"] for trial in trials], [case.id for case in cases for _ in range(2)])
@@ -83,16 +87,20 @@ class RunEvalTest(unittest.TestCase):
             self.assertEqual(run["status"], trial["status"])
             self.assertEqual(run["round_count"], trial["repair_rounds"] + 1)
             self.assertEqual(run["request_parameters"], {"thinking": {"type": "disabled"}})
+            self.assertEqual(run["model"], trial["model"])
+            self.assertEqual(run["prompt_version"], trial["prompt_version"])
+            self.assertEqual(run["prompt_fingerprint"], trial["prompt_fingerprint"])
+            self.assertRegex(trial["prompt_fingerprint"], r"^[0-9a-f]{64}$")
         self.assertEqual(trials[1]["round_error_codes"], [["json_invalid"], []])
         self.assertEqual(trials[2]["round_error_codes"], [["json_invalid"]] * 3)
-        self.assertEqual(trials[4]["round_error_codes"], [["authentication"]])
+        self.assertEqual(trials[4]["round_error_codes"], [["overloaded"]])
+        self.assertEqual(trials[5]["round_error_codes"], [["timeout"]])
         self.assertIsNone(trials[4]["narration_fill"])
 
     def test_success_below_fill_threshold_fails_the_evaluation(self):
         case = load_cases()[1]
-        responses = [chat_response(storyboard_output(case.seconds, "水")), (401, {}, {})]
+        responses = [chat_response(storyboard_output(case.seconds, "水")), *([(503, {}, {})] * 3)]
         with (
-            patch.dict(os.environ, CONFIG, clear=True),
             mock_transport(responses),
             redirect_stdout(StringIO()),
         ):
@@ -113,8 +121,65 @@ class RunEvalTest(unittest.TestCase):
         self.assertEqual(summary["scored"], 1)
         self.assertEqual(summary["passed"], 0)
         self.assertEqual(summary["first_round_passed"], 0)
+        self.assertEqual(summary["first_round_validated"], 1)
         self.assertEqual(summary["failed"], 1)
         self.assertEqual(summary["execution_failures"], 1)
+
+    def test_missing_api_key_aborts_batch_and_exits_nonzero(self):
+        config = {key: value for key, value in CONFIG.items() if key != "LLM_API_KEY"}
+        stdout, stderr = StringIO(), StringIO()
+        with (
+            mock_transport([]) as (_, requests, waits),
+            patch.dict(os.environ, config, clear=True),
+            patch.object(sys, "argv", ["run_eval", "--repeat", "3"]),
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+        ):
+            self.assertEqual(main(), 1)
+
+        self.assertEqual(requests, [])
+        self.assertEqual(waits, [])
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("config_missing", stderr.getvalue())
+        self.assertIn("LLM_API_KEY", stderr.getvalue())
+        report = self.read_summary()
+        self.assertFalse(report["completed"])
+        self.assertEqual(report["abort_code"], "config_missing")
+        self.assertEqual(report["model"], CONFIG["LLM_MODEL"])
+        self.assertEqual(report["prompt_version"], "v1")
+        trial, = report["trials"]
+        self.assertEqual(trial["outcome"], "execution_failed")
+        self.assertEqual(trial["round_error_codes"], [["config_missing"]])
+        self.assertRegex(trial["prompt_fingerprint"], r"^[0-9a-f]{64}$")
+        self.assertEqual([case["execution_failures"] for case in report["cases"]], [1, 0, 0])
+
+    def test_other_fatal_model_errors_abort_before_next_trial(self):
+        cases = load_cases()
+        for config, responses, code in [
+            (dict(CONFIG, LLM_BASE_URL="invalid"), [], "config_invalid"),
+            (CONFIG, [(401, {}, {})], "authentication"),
+            (CONFIG, [(402, {}, {})], "insufficient_balance"),
+        ]:
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as directory:
+                cwd = Path.cwd()
+                os.chdir(directory)
+                try:
+                    with (
+                        mock_transport(responses) as (_, requests, waits),
+                        patch.dict(os.environ, config, clear=True),
+                        patch.object(sys, "argv", ["run_eval", "--repeat", "3"]),
+                        redirect_stderr(StringIO()),
+                    ):
+                        self.assertEqual(main(), 1)
+                    self.assertEqual(len(requests), len(responses))
+                    self.assertEqual(waits, [])
+                    report = self.read_summary()
+                    self.assertEqual(report["abort_code"], code)
+                    self.assertFalse(report["completed"])
+                    self.assertEqual(len(report["trials"]), 1)
+                    self.assertEqual(report["trials"][0]["case_id"], cases[0].id)
+                finally:
+                    os.chdir(cwd)
 
     def test_unexpected_exception_aborts_and_saves_completed_trials(self):
         case = load_cases()[1]

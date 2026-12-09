@@ -31,6 +31,10 @@ class StoryboardRun:
     run_dir: Path
     storyboard: Storyboard | None
     error_message: str | None
+    error_type: ModelCallErrorCode | None
+    model: str | None
+    prompt_version: str
+    prompt_fingerprint: str
 
     @property
     def repair_rounds(self) -> int:
@@ -138,4 +142,8 @@ def run_storyboard(
         run_dir=run_dir,
         storyboard=storyboard,
         error_message=error_message,
+        error_type=error_type,
+        model=model.redact(model.model) if model.model is not None else None,
+        prompt_version=prompt.version,
+        prompt_fingerprint=prompt.fingerprint,
     )
