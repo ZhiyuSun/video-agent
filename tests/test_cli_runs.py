@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
+from datetime import datetime, timedelta
 from hashlib import sha256
 from io import StringIO
 from itertools import count
@@ -68,6 +69,17 @@ class CLIRunTest(unittest.TestCase):
             expected,
         )
 
+    def assert_events(self, run_dir, event_types):
+        content = (run_dir / "events.jsonl").read_text(encoding="utf-8")
+        events = [json.loads(line) for line in content.splitlines()]
+        self.assertTrue(content.endswith("\n"))
+        self.assertEqual([event["type"] for event in events], event_types)
+        self.assertEqual([event["seq"] for event in events], list(range(len(events))))
+        for event in events:
+            self.assertEqual(event["run_id"], run_dir.name)
+            self.assertEqual(datetime.fromisoformat(event["ts"]).utcoffset(), timedelta(0))
+        return [event["data"] for event in events]
+
     def test_success_records_first_failure_and_successful_call_timing(self):
         too_fast = deepcopy(BICYCLE)
         too_fast["shots"][0]["narration"] *= 2
@@ -87,9 +99,27 @@ class CLIRunTest(unittest.TestCase):
         attempts = json.loads((run_dir / "attempts.json").read_text(encoding="utf-8"))
         self.assertEqual([attempt["attempt"] for attempt in attempts], [1])
         self.assertEqual(attempts[0]["error_codes"], ["narration_too_fast"])
+        _, first, invalid, repair, valid, _ = self.assert_events(run_dir, [
+            "run.started", "round.started", "round.finished", "round.started", "round.finished", "run.completed",
+        ])
+        self.assertEqual(first, {"round": 1, "phase": "initial"})
+        self.assertEqual(invalid, {
+            **first, "result": "invalid", "error_codes": ["narration_too_fast"],
+            "duration_seconds": 1, "served_model": CONFIG["LLM_MODEL"],
+        })
+        self.assertEqual(repair, {"round": 2, "phase": "repair"})
+        self.assertEqual(valid, {
+            **repair, "result": "valid", "error_codes": [], "duration_seconds": 1, "served_model": CONFIG["LLM_MODEL"],
+        })
 
     def test_first_call_success_writes_empty_attempts(self):
-        with patch.object(OpenAIChatModel, "__call__", return_value=json.dumps(BICYCLE)):
+        def respond(messages, **kwargs):
+            run_dir, = Path("runs").iterdir()
+            self.assert_events(run_dir, ["run.started", "round.started"])
+            self.assertFalse((run_dir / "run.json").exists())
+            return json.dumps(BICYCLE)
+
+        with patch.object(OpenAIChatModel, "__call__", side_effect=respond):
             exit_code, run_dir, run = self.run_cli(CONFIG)
 
         self.assertEqual(exit_code, 0)
@@ -106,10 +136,17 @@ class CLIRunTest(unittest.TestCase):
         self.assertEqual(run["last_round_error_codes"], ["json_invalid"])
         attempts = json.loads((run_dir / "attempts.json").read_text(encoding="utf-8"))
         self.assertEqual([attempt["attempt"] for attempt in attempts], [1, 2, 3])
+        events = self.assert_events(
+            run_dir, ["run.started"] + ["round.started", "round.finished"] * 3 + ["run.failed"],
+        )
+        self.assertEqual([event["round"] for event in events[2:-1:2]], [1, 2, 3])
+        self.assertEqual([event["result"] for event in events[2:-1:2]], ["invalid"] * 3)
+        self.assertEqual(events[-1], {"reason": "repair_exhausted", "error_codes": ["json_invalid"]})
 
     def test_second_call_failure_keeps_first_attempt_and_redacts_api_key(self):
         key = CONFIG["LLM_API_KEY"]
-        outputs = [chat_response(key), (401, {"error": {"message": key}}, {})]
+        status, body, headers = chat_response(key)
+        outputs = [(status, dict(body, model=f"served-{key}"), headers), (401, {"error": {"message": key}}, {})]
         with mock_transport(outputs) as (_, requests, waits):
             exit_code, run_dir, run = self.run_cli(CONFIG, topic=f"{TOPIC} {key}")
 
@@ -128,6 +165,16 @@ class CLIRunTest(unittest.TestCase):
         self.assertEqual(attempts[0]["attempt"], 1)
         self.assertEqual(attempts[0]["issues"][0]["code"], "json_invalid")
         self.assertEqual(attempts[0]["output_preview"], "[已隐藏]")
+        self.assertNotIn(key, (run_dir / "events.jsonl").read_text(encoding="utf-8"))
+        _, _, invalid, _, failed, terminal = self.assert_events(run_dir, [
+            "run.started", "round.started", "round.finished", "round.started", "round.finished", "run.failed",
+        ])
+        self.assertEqual(invalid["served_model"], "served-[已隐藏]")
+        self.assertEqual(failed, {
+            "round": 2, "phase": "repair", "result": "model_call_failed",
+            "error_codes": ["authentication"], "duration_seconds": 1, "served_model": None,
+        })
+        self.assertEqual(terminal, {"reason": "model_call_failed", "error_codes": ["authentication"]})
 
     def test_missing_configuration_records_failed_first_call(self):
         exit_code, run_dir, run = self.run_cli({})
@@ -158,7 +205,24 @@ class CLIRunTest(unittest.TestCase):
         self.assertEqual([attempt["error_codes"] for attempt in attempts], [["json_invalid"]])
 
     def test_unexpected_error_propagates_without_model_failure_record(self):
-        with patch.object(OpenAIChatModel, "__call__", side_effect=ValueError("代码问题")):
-            with self.assertRaisesRegex(ValueError, "代码问题"):
+        error = ValueError(f"代码问题 {CONFIG['LLM_API_KEY']}")
+        with patch.object(OpenAIChatModel, "__call__", side_effect=error):
+            with self.assertRaises(ValueError) as raised:
                 self.run_cli(CONFIG)
-        self.assertFalse(Path("runs").exists())
+        self.assertIs(raised.exception, error)
+        run_dir, = Path("runs").iterdir()
+        data = self.assert_events(run_dir, ["run.started", "round.started", "run.failed"])
+        self.assertEqual(data[-1], {"reason": "unexpected_error"})
+        self.assertNotIn(CONFIG["LLM_API_KEY"], (run_dir / "events.jsonl").read_text(encoding="utf-8"))
+        self.assertFalse((run_dir / "run.json").exists())
+
+    def test_keyboard_interrupt_is_recorded_and_propagates(self):
+        error = KeyboardInterrupt()
+        with patch.object(OpenAIChatModel, "__call__", side_effect=error):
+            with self.assertRaises(KeyboardInterrupt) as raised:
+                self.run_cli(CONFIG)
+        self.assertIs(raised.exception, error)
+        run_dir, = Path("runs").iterdir()
+        data = self.assert_events(run_dir, ["run.started", "round.started", "run.failed"])
+        self.assertEqual(data[-1], {"reason": "interrupted"})
+        self.assertFalse((run_dir / "run.json").exists())
