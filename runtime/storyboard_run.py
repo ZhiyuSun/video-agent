@@ -17,6 +17,7 @@ from llm_types import Message, ModelCallErrorCode
 from schemas import Storyboard
 
 from .gateway import GatewayTransport, ModelGateway
+from .pricing import CostBreakdown, CostTotal, TokenUsage
 
 
 RunStatus = Literal["success", "repair_exhausted", "model_call_failed"]
@@ -36,6 +37,7 @@ class StoryboardRun:
     prompt_fingerprint: str
     served_model: str | None
     round_served_models: list[str | None]
+    cost: CostBreakdown
 
     @property
     def repair_rounds(self) -> int:
@@ -101,6 +103,19 @@ def run_storyboard(
 
     round_served_models = [transport.served_model for transport in round_transport]
     served_model = round_served_models[-1]
+    round_billing = [
+        [attempt for route in transport.routes for attempt in route.billing_attempts]
+        for transport in round_transport
+    ]
+    round_costs = [CostTotal.from_attempts(attempts) for attempts in round_billing]
+    round_usages = [
+        TokenUsage.combine(attempt.usage for attempt in attempts if attempt.usage is not None)
+        for attempts in round_billing
+    ]
+    total_usage = TokenUsage.combine(usage for usage in round_usages if usage is not None)
+    cost = CostBreakdown(
+        total=CostTotal.combine(round_costs), first_round=round_costs[0], repair_rounds=CostTotal.combine(round_costs[1:]),
+    )
     run = {
         "status": status,
         "topic": topic,
@@ -114,7 +129,12 @@ def run_storyboard(
         "duration_seconds": clock() - started,
         "round_count": len(round_durations),
         "round_durations_seconds": round_durations,
-        "round_transport": [asdict(transport) for transport in round_transport],
+        "round_transport": [
+            dict(asdict(transport), cost=asdict(round_cost), usage=asdict(usage) if usage is not None else None)
+            for transport, round_cost, usage in zip(round_transport, round_costs, round_usages, strict=True)
+        ],
+        "cost": asdict(cost),
+        "usage": asdict(total_usage) if total_usage is not None else None,
     }
     if error_type is not None:
         run["error_type"] = error_type
@@ -152,4 +172,5 @@ def run_storyboard(
         prompt_fingerprint=prompt.fingerprint,
         served_model=model.redact(served_model) if served_model is not None else None,
         round_served_models=[model.redact(name) if name is not None else None for name in round_served_models],
+        cost=cost,
     )

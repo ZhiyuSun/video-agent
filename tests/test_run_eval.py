@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timezone
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -13,7 +14,7 @@ from unittest.mock import patch
 from evals.run_eval import load_cases, main, run_eval
 from runtime.llm import OpenAIChatModel
 from tests.test_cli_runs import CONFIG
-from tests.test_llm_runtime import chat_response, mock_transport
+from tests.test_llm_runtime import DEEPSEEK_USAGE, chat_response, mock_transport
 
 
 def storyboard_output(seconds: int, narration: str = "水" * 22) -> str:
@@ -96,6 +97,59 @@ class RunEvalTest(unittest.TestCase):
         self.assertEqual(trials[4]["round_error_codes"], [["overloaded"]])
         self.assertEqual(trials[5]["round_error_codes"], [["timeout"]])
         self.assertIsNone(trials[4]["narration_fill"])
+        self.assertEqual(report["cost"]["total"], {"known_cost_usd": 0, "unknown_cost_calls": len(requests)})
+        self.assertIsNone(report["cost_per_pass_usd"])
+        self.assertEqual(report["cost_per_pass_lower_bound_usd"], 0)
+
+    def test_batch_reports_cost_per_pass_lower_bound_after_unknown_cost_retry(self):
+        case = load_cases()[1]
+        config = dict(CONFIG, LLM_MODEL="deepseek-flash")
+        responses = [(429, {}, {}), chat_response(storyboard_output(case.seconds), usage=DEEPSEEK_USAGE)]
+        with (
+            mock_transport(responses, config=config),
+            patch("runtime.llm._utc_now", return_value=datetime(2026, 12, 7, tzinfo=timezone.utc)),
+            redirect_stdout(StringIO()),
+        ):
+            run_eval([case], repeat=1, thinking=None)
+
+        report = self.read_summary()
+        self.assertEqual(report["cases"][0]["passed"], 1)
+        self.assertEqual(report["cost"]["total"], {"known_cost_usd": 0.00002112, "unknown_cost_calls": 1})
+        self.assertIsNone(report["cost_per_pass_usd"])
+        self.assertEqual(report["cost_per_pass_lower_bound_usd"], 0.00002112)
+
+    def test_cost_sums_initial_and_two_repair_rounds_and_divides_batch_by_passes(self):
+        case = load_cases()[1]
+        invalid = chat_response("not json", usage=DEEPSEEK_USAGE)
+        valid = chat_response(storyboard_output(case.seconds), usage=DEEPSEEK_USAGE)
+        underfilled = chat_response(storyboard_output(case.seconds, "水"), usage=DEEPSEEK_USAGE)
+        config = dict(CONFIG, LLM_MODEL="deepseek-flash")
+        with (
+            mock_transport([invalid, invalid, valid, underfilled], config=config),
+            patch("runtime.llm._utc_now", return_value=datetime(2026, 12, 7, tzinfo=timezone.utc)),
+            redirect_stdout(StringIO()),
+        ):
+            run_eval([case], repeat=2, thinking=None)
+
+        report = self.read_summary()
+        passed, failed = report["trials"]
+        self.assertEqual([passed["outcome"], failed["outcome"]], ["passed", "failed"])
+        self.assertEqual(passed["repair_rounds"], 2)
+        self.assertAlmostEqual(report["cost"]["total"]["known_cost_usd"], 0.00008448)
+        self.assertEqual(report["cost"]["total"]["unknown_cost_calls"], 0)
+        self.assertAlmostEqual(report["cost_per_pass_usd"], 0.00008448)
+        self.assertEqual(report["cost_per_pass_lower_bound_usd"], report["cost_per_pass_usd"])
+        run = json.loads((Path(passed["run_dir"]) / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(run["cost"], passed["cost"])
+        self.assertAlmostEqual(run["cost"]["total"]["known_cost_usd"], 0.00006336)
+        self.assertAlmostEqual(run["cost"]["first_round"]["known_cost_usd"], 0.00002112)
+        self.assertAlmostEqual(run["cost"]["repair_rounds"]["known_cost_usd"], 0.00004224)
+        self.assertEqual(run["usage"], {"hit": 120, "miss": 180, "output": 60, "reasoning": 15})
+        for round_ in run["round_transport"]:
+            self.assertEqual(round_["cost"], {"known_cost_usd": 0.00002112, "unknown_cost_calls": 0})
+            attempt, = round_["routes"][0]["billing_attempts"]
+            self.assertEqual(attempt["usage"], {"hit": 40, "miss": 60, "output": 20, "reasoning": 5})
+            self.assertEqual(round_["usage"], attempt["usage"])
 
     def test_success_below_fill_threshold_fails_the_evaluation(self):
         case = load_cases()[1]
@@ -120,6 +174,8 @@ class RunEvalTest(unittest.TestCase):
         summary = report["cases"][0]
         self.assertEqual(summary["scored"], 1)
         self.assertEqual(summary["passed"], 0)
+        self.assertIsNone(report["cost_per_pass_usd"])
+        self.assertIsNone(report["cost_per_pass_lower_bound_usd"])
         self.assertEqual(summary["first_round_passed"], 0)
         self.assertEqual(summary["first_round_validated"], 1)
         self.assertEqual(summary["failed"], 1)

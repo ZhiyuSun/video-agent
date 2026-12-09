@@ -11,6 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from llm_types import ModelCallErrorCode
+from runtime.pricing import CostBreakdown, CostTotal
 from runtime.storyboard_run import RunStatus, StoryboardRun, run_storyboard
 from schemas import max_narration_chars
 
@@ -56,6 +57,7 @@ class Trial:
     prompt_fingerprint: str
     served_model: str | None
     round_served_models: list[str | None]
+    cost: CostBreakdown
 
     @property
     def outcome(self) -> Literal["passed", "failed", "execution_failed"]:
@@ -97,6 +99,7 @@ def evaluate_trial(case: EvalCase, trial: int, result: StoryboardRun) -> Trial:
         prompt_fingerprint=result.prompt_fingerprint,
         served_model=result.served_model,
         round_served_models=result.round_served_models,
+        cost=result.cost,
     )
 
 
@@ -142,6 +145,13 @@ def run_eval(
         summaries = [(case, summarize_case(case, trials)) for case in cases]
         models = {trial.model for trial in trials}
         prompt_versions = {trial.prompt_version for trial in trials}
+        cost = CostBreakdown(
+            total=CostTotal.combine(trial.cost.total for trial in trials),
+            first_round=CostTotal.combine(trial.cost.first_round for trial in trials),
+            repair_rounds=CostTotal.combine(trial.cost.repair_rounds for trial in trials),
+        )
+        passed = sum(trial.outcome == "passed" for trial in trials)
+        cost_per_pass_lower_bound = cost.total.known_cost_usd / passed if passed else None
         summary = {
             "completed": completed,
             "abort_code": abort_code,
@@ -149,6 +159,9 @@ def run_eval(
             "thinking": thinking,
             "model": next(iter(models)) if len(models) == 1 else None,
             "prompt_version": next(iter(prompt_versions)) if len(prompt_versions) == 1 else None,
+            "cost": asdict(cost),
+            "cost_per_pass_usd": None if cost.total.unknown_cost_calls else cost_per_pass_lower_bound,
+            "cost_per_pass_lower_bound_usd": cost_per_pass_lower_bound,
             "trials": [dict(asdict(trial), outcome=trial.outcome) for trial in trials],
             "cases": [dict(case.model_dump(), **counts) for case, counts in summaries],
         }

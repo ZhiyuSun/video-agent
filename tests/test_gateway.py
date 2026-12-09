@@ -2,13 +2,14 @@
 
 import json
 import unittest
+from datetime import datetime, timezone
 from typing import get_args
 from unittest.mock import patch
 
 from llm_types import ModelCallError, ModelCallErrorCode
 from runtime.gateway import ModelGateway, _FALLBACK_BY_CODE
 from runtime.llm import OpenAIChatModel
-from tests.test_llm_runtime import CONFIG, MESSAGES, chat_response, mock_transport
+from tests.test_llm_runtime import CONFIG, DEEPSEEK_USAGE, MESSAGES, chat_response, mock_transport
 
 
 FALLBACK_CONFIG = dict(CONFIG, LLM_FALLBACK_MODEL="backup-model")
@@ -140,17 +141,37 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(len(gateway.last_transport.routes), 1)
 
     def test_successful_response_is_used_after_deadline(self):
+        config = dict(FALLBACK_CONFIG, LLM_MODEL="deepseek-flash")
         with mock_transport(
-            [chat_response("completed reply")], config=FALLBACK_CONFIG, deadline=3, request_seconds=4,
-        ) as (_, requests, waits):
+            [chat_response("completed reply", usage=DEEPSEEK_USAGE)], config=config, deadline=3, request_seconds=4,
+        ) as (_, requests, waits), patch("runtime.llm._utc_now", return_value=datetime(2026, 12, 7, tzinfo=timezone.utc)):
             gateway = ModelGateway("storyboard")
             self.assertEqual(gateway(MESSAGES), "completed reply")
 
-        self.assert_request_models(requests, ["test-model"])
+        self.assert_request_models(requests, ["deepseek-flash"])
         self.assertEqual(requests[0].extensions["timeout"]["read"], 3)
         self.assertEqual(waits, [])
         self.assertEqual(gateway.last_transport.error_codes, [None])
         self.assertEqual(gateway.last_transport.served_route, 1)
+        attempt, = gateway.last_transport.routes[0].billing_attempts
+        self.assertEqual(attempt.cost_usd, 0.00002112)
+
+    def test_fallback_charges_requested_backup_model_price(self):
+        config = dict(CONFIG, LLM_MODEL="deepseek-flash", LLM_FALLBACK_MODEL="deepseek-v4-pro")
+        status, body, headers = chat_response(usage=DEEPSEEK_USAGE)
+        responses = [OVERLOADED] * 3 + [(status, dict(body, model="provider-pro-revision"), headers)]
+        with mock_transport(responses, config=config) as (_, requests, _), patch(
+            "runtime.llm._utc_now", return_value=datetime(2026, 12, 7, tzinfo=timezone.utc),
+        ):
+            gateway = ModelGateway("storyboard")
+            self.assertEqual(gateway(MESSAGES), "{}")
+
+        self.assert_request_models(requests, ["deepseek-flash"] * 3 + ["deepseek-v4-pro"])
+        primary, backup = gateway.last_transport.routes
+        self.assertEqual([attempt.cost_usd for attempt in primary.billing_attempts], [None] * 3)
+        attempt, = backup.billing_attempts
+        self.assertEqual(attempt.model, "deepseek-v4-pro")
+        self.assertEqual(attempt.cost_usd, 0.00008008)
 
     def test_backup_never_sleeps_past_shared_deadline(self):
         responses = [OVERLOADED] * 3 + [(504, {}, {})]

@@ -12,6 +12,8 @@ python -m evals.run_eval --repeat 3 --thinking disabled
 
 批次记录配置的主模型 `model` 和 `prompt_version`。没有试验记录或批内字段值不一致时，对应的批次字段为 `null`。每次试验还记录 `served_model`（最后一轮实际回答的模型）和 `round_served_models`（按轮记录实际回答的模型，调用失败时该轮为 `null`）。汇总通过率按用例统计，启用备用路由时可能包含多个模型的结果，可按试验里的实际模型核对。`prompt_fingerprint` 覆盖渲染后的首轮消息，排查模板变化时应比较相同输入的试验。
 
+批次与每次试验的 `cost` 都拆分总计、首轮和修复轮，并记录已知费用（美元）与未知费用调用数。批次的 `cost_per_pass_usd` 用整个批次的总费用除以通过数，分子包括未通过试验的费用。批次含未知费用时，该字段为 `null`，仍可用 `cost_per_pass_lower_bound_usd` 查看已知费用除以通过数的下限，并用 `cost.total.unknown_cost_calls` 查看未知调用数。通过数为零时，两个每次通过成本字段均为 `null`。
+
 - `success` 且填充率达标计为通过。首轮通过还要求修复轮数为 0。
 - 首轮过校验（`first_round_validated`）只要求首次分镜通过业务校验，填充率单独评分。
 - `repair_exhausted` 或填充率未达标计为不通过。
