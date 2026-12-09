@@ -80,4 +80,25 @@ HTTPX 的读取超时约束等待下一块数据的时间。DeepSeek 非流式�
 
 ## 状态
 
-学习项目，按天推进。当前：Day 3，接入真实模型与分镜 CLI。
+学习项目，按阶段推进。
+
+## 逐镜生成图片
+
+拿到成功运行的 `storyboard.json` 后，设置 `MINIMAX_API_KEY`，再运行：
+
+```bash
+python -m pipeline.images runs/<run_id>
+```
+
+`MINIMAX_BASE_URL` 默认是国内站 `https://api.minimaxi.com`。使用国际站的 Key 时设成
+`https://api.minimax.io`。命令用每镜的 `visual` 作提示词、镜头编号作 seed，
+逐镜生成 1280×720 的图片，立即下载并转换成 PNG。成品在 `images/shot_01.png`
+等路径，`images.json` 记录每镜的提示词、seed、模型、trace ID、状态以及估算金额
+`cost` 和币种 `currency`。国内站每张 0.025 CNY，国际站每张 0.0035 USD。
+[国内定价](https://platform.minimax.cn/docs/pricing/overview) · [国际定价](https://platform.minimax.io/docs/pricing/overview)
+有镜头失败时会处理完其他镜头，最后退出 1。用清单里的 `status` 和 `path` 判断当前产物。
+再次运行会重新请求出图，可能再次计费。
+
+MiniMax 明确返回 1002 时最多重试两次，分别等待 1 秒、2 秒。请求超时或断网
+可能已生成并扣费，程序不会自动重发。图片已生成但下载失败时，仍记录该次生成的
+估算费用和 trace ID。站点未知或生成费用无法确认时，两个费用字段均为 `null`。
