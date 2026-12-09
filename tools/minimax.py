@@ -31,6 +31,8 @@ _HTTP_CODES = {
 
 
 class MiniMaxError(Exception):
+    retryable_provider_codes: ClassVar[frozenset[int]] = frozenset()
+
     def __init__(
         self,
         *,
@@ -44,6 +46,11 @@ class MiniMaxError(Exception):
         self.provider_code = provider_code
         self.http_status = http_status
         self.trace_id = trace_id
+
+    @property
+    def retryable(self) -> bool:
+        # 只有明确拒绝生成的业务限流才允许重发，结果未知时可能已计费。
+        return self.code == "rate_limited" and self.provider_code in self.retryable_provider_codes
 
 
 def json_object(value: object) -> dict:
@@ -107,15 +114,13 @@ class MiniMaxClient:
         path: str,
         payload: dict,
         *,
-        retryable_codes: frozenset[int],
         delays: tuple[float, ...],
     ) -> dict:
         for delay in delays:
             try:
                 return self._request(path, payload)
             except MiniMaxError as exc:
-                # 只有工具明确列为可重试的业务错误才重发付费请求。
-                if exc.provider_code not in retryable_codes:
+                if not exc.retryable:
                     raise
                 self._wait(delay)
         return self._request(path, payload)

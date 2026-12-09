@@ -29,6 +29,17 @@ class FFmpegError(Exception):
     """合成命令或产物校验失败。"""
 
 
+class RunPathError(FFmpegError):
+    """文件路径不属于当前运行目录。"""
+
+
+def resolve_run_path(run_dir: Path, path: Path) -> Path:
+    resolved = path.resolve()
+    if resolved == run_dir or not resolved.is_relative_to(run_dir):
+        raise RunPathError(f"路径必须位于运行目录内：{path}")
+    return resolved
+
+
 @dataclass(frozen=True)
 class MediaInfo:
     duration: Decimal
@@ -95,10 +106,7 @@ class FFmpeg:
         self._runner = runner
 
     def path_in_run(self, path: Path) -> Path:
-        resolved = path.resolve()
-        if resolved == self.run_dir or not resolved.is_relative_to(self.run_dir):
-            raise FFmpegError(f"路径必须位于运行目录内：{path}")
-        return resolved
+        return resolve_run_path(self.run_dir, path)
 
     def check_requirements(self) -> None:
         if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):

@@ -139,3 +139,16 @@ python -m pipeline.video runs/<run_id>
 再叠加到画面上。片段保存为 `segments/shot_01.mp4` 等文件，随后拼接成 `final.mp4`。
 `ffprobe` 确认成片同时具有音频流和视频流，且与各镜渲染时长之和相差不超过 0.3 秒后，
 才写入标记成功的 `render.json`，其中记录分镜时长、音频时长、渲染计划、成片时长和 SHA-256。
+
+## Function Calling 工具
+
+| 工具 | 模型可传参数 | 成功结果 |
+| --- | --- | --- |
+| `generate_shot_image` | `shot`、`prompt` | 图片相对路径、费用和币种 |
+| `synthesize_shot_voice` | `shot`、`text` | 音频相对路径、时长、费用和币种 |
+| `render_video` | 空对象 `{}` | 成片相对路径、实测时长、SHA-256 |
+
+`tools.media.MEDIA_TOOLS` 提供三个定义，`to_model_tool()` 导出模型可见的输入 Schema。
+运行目录、分镜和客户端由 `ExecutionContext` 提供，镜头编号在任何外部调用前校验。
+`pipeline.video` 和各阶段命令共用 `call_tool`。它校验输入和输出，把已知工具故障编码为
+`ToolError`，并把编程异常继续向上传递。模型驱动的审片流程在后续接入。

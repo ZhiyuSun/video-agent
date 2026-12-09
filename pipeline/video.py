@@ -1,6 +1,7 @@
 """依次从分镜生成图片、配音和 MP4。"""
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -8,8 +9,9 @@ import httpx
 
 from pipeline.artifacts import read_storyboard
 from pipeline.images import generate_run_images
-from pipeline.render import render_run
+from pipeline.render import call_render_video
 from pipeline.voice import generate_run_voice
+from tools.definition import ExecutionContext
 from tools.ffmpeg import FFmpeg, FFmpegError
 from tools.image import MiniMaxImageTool
 from tools.minimax import MiniMaxError
@@ -24,6 +26,11 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         storyboard = read_storyboard(args.run_dir)
+    except (OSError, ValueError) as exc:
+        print(f"成片失败：{exc}", file=sys.stderr)
+        return 1
+
+    try:
         renderer = FFmpeg(args.run_dir, font_path=args.font)
         renderer.check_requirements()
         run_dir = renderer.run_dir
@@ -34,18 +41,26 @@ def main(argv: list[str] | None = None) -> int:
         with httpx.Client(timeout=httpx.Timeout(90.0, connect=10.0)) as client:
             image_tool = MiniMaxImageTool.from_env(client=client)
             voice_tool = MiniMaxTTSTool.from_env(client=client)
-            if not generate_run_images(run_dir, storyboard=storyboard, tool=image_tool):
+            ctx = ExecutionContext(
+                run_id=run_dir.name, run_dir=run_dir, storyboard=storyboard,
+                image_client=image_tool, voice_client=voice_tool, renderer=renderer,
+            )
+            if not generate_run_images(ctx):
                 print(f"出图失败，记录见 {run_dir / 'images.json'}", file=sys.stderr)
                 return 1
-            if not generate_run_voice(run_dir, storyboard=storyboard, tool=voice_tool):
+            if not generate_run_voice(ctx):
                 print(f"配音失败，记录见 {run_dir / 'voice.json'}", file=sys.stderr)
                 return 1
 
-        result = render_run(storyboard, renderer=renderer)
-    except (FFmpegError, MiniMaxError, OSError, ValueError) as exc:
+        reply = call_render_video(ctx)
+    except (FFmpegError, MiniMaxError, OSError) as exc:
         print(f"成片失败：{exc}", file=sys.stderr)
         return 1
 
+    result = json.loads(reply["content"])
+    if reply["is_error"]:
+        print(f"成片失败：{result['error']['code']} {result['error']['message']}", file=sys.stderr)
+        return 1
     print(f"成片 {result['actual_duration_seconds']:.3f} 秒，文件见 {run_dir / result['path']}")
     return 0
 
