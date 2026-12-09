@@ -37,6 +37,7 @@ class ToolCallingTests(TestCase):
         error = ToolError.model_validate(json.loads(result["content"])["error"])
         self.assertEqual(error.code, code)
         self.assertIs(error.retryable, retryable)
+        return error
 
     def test_rejects_invalid_input_before_calling_handler(self):
         for arguments in (
@@ -56,6 +57,26 @@ class ToolCallingTests(TestCase):
     def test_unknown_tool(self):
         result = call_tool(self.tools, ToolCall("call-1", "unknown", "{}"), self.ctx)
         self.assert_error(result, "TOOL_NOT_FOUND")
+        self.handler.assert_not_called()
+
+    def test_invalid_arguments_identify_each_field_without_echoing_values(self):
+        result = self.invoke_image('{"shot": "private-shot-value", "prompt": "图", "run_id": "private-run-value"}')
+        error = self.assert_error(result, "INVALID_ARGUMENT")
+        issues = {tuple(issue.path): issue.message for issue in error.issues}
+        self.assertEqual(issues, {
+            ("shot",): "Input should be a valid integer",
+            ("run_id",): "Extra inputs are not permitted",
+        })
+        self.assertNotIn("private-shot-value", result["content"])
+        self.assertNotIn("private-run-value", result["content"])
+        self.handler.assert_not_called()
+
+    def test_invalid_json_reports_root_and_range_error_keeps_its_message(self):
+        malformed = self.assert_error(self.invoke_image('{"shot": 2'), "INVALID_ARGUMENT")
+        self.assertEqual(malformed.issues[0].path, [])
+        self.assertIn("Invalid JSON", malformed.issues[0].message)
+        outside = self.assert_error(self.invoke_image('{"shot": 3, "prompt": "图"}'), "INVALID_ARGUMENT")
+        self.assertEqual(outside.message, "镜头编号必须在 1 到 2 之间")
         self.handler.assert_not_called()
 
     def test_output_is_validated_and_serialized(self):

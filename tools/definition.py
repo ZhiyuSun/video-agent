@@ -32,10 +32,16 @@ ToolErrorCode = Literal[
 ]
 
 
+class ArgumentIssue(ToolSchema):
+    path: list[str | int]
+    message: str
+
+
 class ToolError(ToolSchema):
     code: ToolErrorCode
     message: str
     retryable: bool = False
+    issues: list[ArgumentIssue] | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -113,9 +119,16 @@ _PROVIDER_ERRORS: dict[str, tuple[ToolErrorCode, str]] = {
 }
 
 
-def _error_result(call: ToolCall, code: ToolErrorCode, message: str, *, retryable: bool = False) -> ToolResult:
-    error = ToolError(code=code, message=message, retryable=retryable)
-    content = json.dumps({"error": error.model_dump()}, ensure_ascii=False)
+def _error_result(
+    call: ToolCall,
+    code: ToolErrorCode,
+    message: str,
+    *,
+    retryable: bool = False,
+    issues: list[ArgumentIssue] | None = None,
+) -> ToolResult:
+    error = ToolError(code=code, message=message, retryable=retryable, issues=issues)
+    content = json.dumps({"error": error.model_dump(exclude_none=True)}, ensure_ascii=False)
     return {"tool_call_id": call.id, "is_error": True, "content": content}
 
 
@@ -128,8 +141,12 @@ def call_tool(
 
     try:
         args = tool.input_model.model_validate_json(call.arguments_json)
-    except ValidationError:
-        return _error_result(call, "INVALID_ARGUMENT", "参数必须是符合 Input Schema 的 JSON 对象")
+    except ValidationError as exc:
+        issues = [
+            ArgumentIssue(path=list(item["loc"]), message=item["msg"])
+            for item in exc.errors(include_input=False, include_url=False, include_context=False)
+        ]
+        return _error_result(call, "INVALID_ARGUMENT", "请根据字段错误修正参数", issues=issues)
     shot_count = len(ctx.storyboard.shots)
     if isinstance(args, ShotInput) and args.shot > shot_count:
         return _error_result(call, "INVALID_ARGUMENT", f"镜头编号必须在 1 到 {shot_count} 之间")

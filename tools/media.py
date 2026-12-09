@@ -18,11 +18,15 @@ VOICE_ID = "Chinese (Mandarin)_Lyrical_Voice"
 
 
 class GenerateShotImageInput(ShotInput):
-    prompt: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)]
+    prompt: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)] = Field(
+        description="本镜的画面描述，写明主体、动作和场景。",
+    )
 
 
 class SynthesizeShotVoiceInput(ShotInput):
-    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=9999)]
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=9999)] = Field(
+        description="本镜实际朗读的旁白。",
+    )
 
 
 class RenderVideoInput(ToolSchema):
