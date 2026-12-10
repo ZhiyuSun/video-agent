@@ -1,14 +1,14 @@
 """从运行目录内的逐镜素材合成并校验 MP4。"""
 
 import hashlib
-import json
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
 
 from schemas import Storyboard
-from toolkit.artifacts import read_shot_manifest, write_atomic
+from runtime.redaction import run_redactor
+from toolkit.artifacts import read_shot_manifest, write_run_record
 from tools.ffmpeg import FFmpeg, FFmpegError, FFmpegTimeout
 
 RENDER_TIMEOUT_SECONDS = 300.0
@@ -35,6 +35,7 @@ def render_run(storyboard: Storyboard, *, renderer: FFmpeg, total_timeout: float
     records = []
     stage: RenderStage = "shot_probe"
     shot_number = None
+    redact = run_redactor()
 
     try:
         for shot in storyboard.shots:
@@ -50,7 +51,7 @@ def render_run(storyboard: Storyboard, *, renderer: FFmpeg, total_timeout: float
                 image_path=run_dir / "images" / f"{name}.png",
                 audio_path=audio,
                 duration=duration,
-                subtitle=subtitles.get(shot.shot, shot.narration),
+                subtitle=redact(subtitles.get(shot.shot, shot.narration)),
                 output_path=segment_dir / f"{name}.mp4",
                 deadline=deadline,
             )
@@ -87,7 +88,7 @@ def render_run(storyboard: Storyboard, *, renderer: FFmpeg, total_timeout: float
             "shot": shot_number, "elapsed_seconds": renderer.clock() - started,
         }
         try:
-            _write_render_record(manifest_path, failure)
+            write_run_record(manifest_path, failure)
         except OSError:
             exc.add_note("无法写入 render.json")
         raise
@@ -100,9 +101,5 @@ def render_run(storyboard: Storyboard, *, renderer: FFmpeg, total_timeout: float
         "actual_duration_seconds": float(actual.duration),
         "sha256": sha256,
     }
-    _write_render_record(manifest_path, result)
+    write_run_record(manifest_path, result)
     return result
-
-
-def _write_render_record(path: Path, record: dict) -> None:
-    write_atomic(path, (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))

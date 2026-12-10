@@ -2,22 +2,24 @@
 
 import hashlib
 import json
+import os
+from collections.abc import Callable
+from functools import partial
 from time import perf_counter
-from typing import Any, Literal, TextIO
+from typing import Any
+from uuid import uuid4
 
 from pydantic import ValidationError
 
+from toolkit.audit import append_audit, open_audit, paid_calls_used
 from toolkit.definition import (
     ArgumentIssue, ExecutionContext, ToolCall, ToolDefinition, ToolError, ToolErrorCode, ToolResult, ToolSchema,
 )
 from toolkit.registry import ToolSnapshot
 from tools.ffmpeg import FFmpegError, FFmpegTimeout, RunPathError
 from tools.image import ImageToolError
+from tools.minimax import is_explicit_rate_limit
 from tools.tts import TTSToolError
-
-Phase = Literal["prepare", "execute"]
-Status = Literal["rejected", "failed", "success"]
-
 
 _PROVIDER_ERRORS: dict[str, tuple[ToolErrorCode, str]] = {
     "config_missing": ("CONFIG_MISSING", "缺少服务配置"),
@@ -35,56 +37,127 @@ _PROVIDER_ERRORS: dict[str, tuple[ToolErrorCode, str]] = {
     "download_failed": ("DOWNLOAD_FAILED", "生成的图片下载失败"),
 }
 
+# 这些错误表示请求没有进入生成。超时、断网、未知响应和下载失败都可能已计费。
+_NO_CHARGE_ERRORS = frozenset({
+    "CONFIG_MISSING", "CONFIG_INVALID", "AUTHENTICATION", "INSUFFICIENT_BALANCE", "INVALID_ARGUMENT",
+    "RATE_LIMITED", "CONTENT_SENSITIVE", "INVALID_CHARACTERS",
+})
+
 
 class _ToolFailure(Exception):
-    def __init__(self, error: ToolError) -> None:
+    def __init__(self, error: ToolError, *, no_charge: bool = False) -> None:
         super().__init__(error.code)
         self.error = error
+        self.no_charge = no_charge
 
 
 class ToolRuntime:
-    def __init__(self, disabled: set[str] | None = None) -> None:
+    def __init__(
+        self, disabled: set[str] | None = None, *,
+        paid_call_limit: int | None = None, approved_by: str | None = None,
+    ) -> None:
+        if paid_call_limit is not None and (type(paid_call_limit) is not int or paid_call_limit < 0):
+            raise ValueError("付费调用上限必须是非负整数")
         # 直接读取调用方持有的集合，旧快照也能即时停用。
         self.disabled = disabled if disabled is not None else set()
+        self.paid_call_limit = paid_call_limit
+        self.approved_by = approved_by
 
     def invoke(self, snapshot: ToolSnapshot, call: ToolCall, ctx: ExecutionContext) -> ToolResult:
         if snapshot.run_dir != ctx.run_dir:
             raise ValueError("工具快照和 ExecutionContext 必须使用同一个运行目录")
 
-        # 先确认日志可打开，再允许 handler 执行付费或写入操作。
-        with ctx.path("tool_calls.jsonl").open("a", encoding="utf-8") as log:
+        with open_audit(ctx.path("tool_calls.jsonl")) as log:
             started = perf_counter()
-            stage: Phase = "prepare"
-            tool = None
+            tool = snapshot.tools.get(call.name)
+            paid = tool is not None and tool.risk == "paid"
+            limit = len(ctx.storyboard.shots) * 2 if self.paid_call_limit is None else self.paid_call_limit
+            common = {
+                "invocation_id": uuid4().hex,
+                "tool_call_id": call.id,
+                "name": call.name,
+                "version": tool.version if tool else None,
+                "risk": tool.risk if tool else None,
+                "arguments_sha256": hashlib.sha256(
+                    call.arguments_json.encode("utf-8", errors="surrogatepass"),
+                ).hexdigest(),
+            }
+            stage = "prepare"
+            used = None
+            reserved = False
+            released = False
+            decision_written = False
+
+            def write_decision(decision: str, reason: str, code: str | None = None) -> None:
+                append_audit(log, dict(
+                    common, type="decision", stage="prepare", decision=decision, reason=reason,
+                    error_code=code, paid_calls_used=used, paid_call_limit=limit,
+                    limit_source="default" if self.paid_call_limit is None else "operator_override",
+                    approved_by=self.approved_by, paid_slot_reserved=reserved,
+                    elapsed_ms=(perf_counter() - started) * 1000,
+                ), reserve_paid_slot=reserved)
+
+            def write_execution(status: str, code: str | None) -> None:
+                append_audit(log, dict(
+                    common, type="execution", stage=stage, status=status, error_code=code,
+                    paid_slot_released=released, elapsed_ms=(perf_counter() - started) * 1000,
+                ))
+
             try:
                 try:
-                    tool, args = self._prepare(snapshot, call, ctx)
-                    stage = "execute"
-                    outcome = self._execute(tool, args, ctx)
+                    args = self._prepare(tool, call, ctx)
+                    assert tool is not None
+                    cached = tool.cached_handler(args, ctx) if paid and tool.cached_handler is not None else None
+                    if paid:
+                        used = paid_calls_used(log)
+                        if cached is None and used >= limit:
+                            raise _ToolFailure(ToolError(
+                                code="APPROVAL_REQUIRED", message=f"已用 {used}/{limit} 次付费调用，需要操作员提高上限",
+                            ))
                 except _ToolFailure as exc:
+                    code = exc.error.code
+                    if code == "APPROVAL_REQUIRED":
+                        write_decision("confirm", "paid_limit_reached", code)
+                    else:
+                        write_decision("deny", code.lower(), code)
+                    decision_written = True
                     outcome = exc
+                else:
+                    reserved = paid and cached is None
+                    reason = "paid_budget_available" if reserved else "non_paid_tool"
+                    if cached is not None:
+                        reason = "cache_hit"
+                    write_decision("allow", reason)
+                    decision_written = True
+                    stage = "execute"
+                    handler = cached if cached is not None else partial(tool.handler, args, ctx)
+                    try:
+                        outcome = self._execute(tool, handler)
+                    except _ToolFailure as exc:
+                        released = reserved and exc.no_charge
+                        outcome = exc
                 reply, error = self._finalize(call, tool, outcome)
             except BaseException as exc:
                 # 编程异常和中断也留痕，只记录分类，随后原样抛出。
                 try:
-                    self._record(log, snapshot, call, stage, "failed", "UNEXPECTED_ERROR", started)
+                    if not decision_written and not reserved:
+                        write_decision("deny", "unexpected_error", "UNEXPECTED_ERROR")
+                    write_execution("failed", "UNEXPECTED_ERROR")
                 except OSError:
                     exc.add_note("无法写入 tool_calls.jsonl")
                 raise
 
-            status: Status = "success"
-            if error is not None:
-                status = "rejected" if stage == "prepare" else "failed"
-            self._record(log, snapshot, call, stage, status, error.code if error else None, started)
+            status = "skipped" if stage == "prepare" else "failed" if error is not None else "success"
+            write_execution(status, error.code if error else None)
             return reply
 
     def _prepare(
-        self, snapshot: ToolSnapshot, call: ToolCall, ctx: ExecutionContext,
-    ) -> tuple[ToolDefinition[Any, Any], ToolSchema]:
-        tool = snapshot.tools.get(call.name)
+        self, tool: ToolDefinition[Any, Any] | None, call: ToolCall, ctx: ExecutionContext,
+    ) -> ToolSchema:
         if tool is None:
             raise _ToolFailure(ToolError(code="TOOL_NOT_FOUND", message="工具不存在"))
-        if call.name in self.disabled:
+        disabled_in_env = {name.strip() for name in os.environ.get("VIDEO_AGENT_DISABLED_TOOLS", "").split(",")}
+        if call.name in self.disabled or call.name in disabled_in_env:
             raise _ToolFailure(ToolError(code="TOOL_DISABLED", message="工具已停用"))
 
         try:
@@ -98,19 +171,27 @@ class ToolRuntime:
             if len(errors) == 1 and errors[0]["type"] == "shot_out_of_range":
                 message = errors[0]["msg"]
             raise _ToolFailure(ToolError(code="INVALID_ARGUMENT", message=message, issues=issues)) from None
-        return tool, args
+        return args
 
     @staticmethod
-    def _execute(tool: ToolDefinition[Any, Any], args: ToolSchema, ctx: ExecutionContext) -> object:
+    def _execute(tool: ToolDefinition[Any, Any], handler: Callable[[], object]) -> object:
         try:
-            return tool.handler(args, ctx)
+            return handler()
         except (ImageToolError, TTSToolError) as exc:
             code, message = _PROVIDER_ERRORS.get(exc.code, ("UPSTREAM_ERROR", "上游服务调用失败"))
-            raise _ToolFailure(ToolError(code=code, message=message, retryable=exc.retryable)) from None
+            # 付费工具只认供应商明确拒绝的业务限流，不能凭异常自报可重试。
+            retryable = is_explicit_rate_limit(exc) if tool.risk == "paid" else exc.retryable
+            raise _ToolFailure(
+                ToolError(code=code, message=message, retryable=retryable), no_charge=code in _NO_CHARGE_ERRORS,
+            ) from None
         except RunPathError:
-            raise _ToolFailure(ToolError(code="INVALID_RUN_PATH", message="素材或产物路径不在当前运行目录内")) from None
+            raise _ToolFailure(
+                ToolError(code="INVALID_RUN_PATH", message="素材或产物路径不在当前运行目录内"), no_charge=True,
+            ) from None
         except FFmpegTimeout:
-            raise _ToolFailure(ToolError(code="TIMEOUT", message="视频合成超时，可安全重试", retryable=True)) from None
+            raise _ToolFailure(ToolError(
+                code="TIMEOUT", message="视频合成超时", retryable=tool.risk != "paid",
+            )) from None
         except FFmpegError:
             raise _ToolFailure(ToolError(code="RENDER_FAILED", message="视频渲染或成片校验失败")) from None
 
@@ -130,27 +211,3 @@ class ToolRuntime:
                 return {"tool_call_id": call.id, "is_error": False, "content": output.model_dump_json()}, None
         content = json.dumps({"error": error.model_dump(exclude_none=True)}, ensure_ascii=False)
         return {"tool_call_id": call.id, "is_error": True, "content": content}, error
-
-    @staticmethod
-    def _record(
-        log: TextIO,
-        snapshot: ToolSnapshot,
-        call: ToolCall,
-        stage: Phase,
-        status: Status,
-        error_code: str | None,
-        started: float,
-    ) -> None:
-        tool = snapshot.tools.get(call.name)
-        record = {
-            "tool_call_id": call.id,
-            "name": call.name,
-            "version": tool.version if tool else None,
-            "stage": stage,
-            "status": status,
-            "error_code": error_code,
-            "elapsed_ms": (perf_counter() - started) * 1000,
-            "arguments_sha256": hashlib.sha256(call.arguments_json.encode("utf-8", errors="surrogatepass")).hexdigest(),
-        }
-        log.write(json.dumps(record, ensure_ascii=True) + "\n")
-        log.flush()

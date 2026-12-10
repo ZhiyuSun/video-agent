@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Generic, Literal, Protocol, TypeVar
@@ -46,34 +45,41 @@ class MediaCache:
     def __init__(self, root: Path | None = None) -> None:
         self.root = CACHE_ROOT if root is None else root
 
-    def get_or_generate(
+    def lookup(
         self,
         kind: MediaKind,
         payload: dict,
         entry_type: type[CacheEntry[Metadata]],
-        generate: Callable[[], GeneratedMedia[Metadata]],
-    ) -> tuple[bytes, Metadata, bool]:
-        key = cache_key(payload)
-        folder = self.root / kind
-        asset = folder / (key + _SUFFIXES[kind])
-        manifest = folder / (key + ".json")
+    ) -> tuple[bytes, Metadata] | None:
+        asset, manifest = self._paths(kind, payload)
         try:
             entry = entry_type.model_validate_json(manifest.read_bytes())
             content = asset.read_bytes()
         except (FileNotFoundError, ValidationError):
-            pass
-        else:
-            if content and hashlib.sha256(content).hexdigest() == entry.sha256:
-                return content, entry.metadata, True
+            return None
+        if content and hashlib.sha256(content).hexdigest() == entry.sha256:
+            return content, entry.metadata
+        return None
 
-        folder.mkdir(parents=True, exist_ok=True)
-        result = generate()
+    def store(
+        self,
+        kind: MediaKind,
+        payload: dict,
+        entry_type: type[CacheEntry[Metadata]],
+        result: GeneratedMedia[Metadata],
+    ) -> None:
+        asset, manifest = self._paths(kind, payload)
         entry = entry_type(
             generated_at=datetime.now(UTC),
             sha256=hashlib.sha256(result.content).hexdigest(),
             metadata=result.metadata,
         )
+        asset.parent.mkdir(parents=True, exist_ok=True)
         # 元数据最后发布。中途退出留下的旧元数据会因哈希不匹配而失效。
         write_atomic(asset, result.content)
         write_atomic(manifest, (entry.model_dump_json(indent=2) + "\n").encode("utf-8"))
-        return result.content, result.metadata, False
+
+    def _paths(self, kind: MediaKind, payload: dict) -> tuple[Path, Path]:
+        key = cache_key(payload)
+        folder = self.root / kind
+        return folder / (key + _SUFFIXES[kind]), folder / (key + ".json")

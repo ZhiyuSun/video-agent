@@ -176,5 +176,25 @@ SHA-256。再次操作同一目录会沿用固定的版本和指纹。
 
 `pipeline.video` 和各阶段命令共用 `ToolRuntime.invoke`。准备阶段校验参数和镜头范围，
 执行阶段调用 handler，收尾阶段校验输出并组装响应。停用名单由构造参数 `disabled` 注入，
-每次调用实时读取。每次调用在 `tool_calls.jsonl` 中追加一行，记录阶段、状态、错误码、
-耗时和原始参数的 SHA-256。已知工具故障编码为 `ToolError`，编程异常记一条失败记录后继续上抛。
+也可通过环境变量 `VIDEO_AGENT_DISABLED_TOOLS` 指定逗号分隔的工具名，每次调用实时读取。
+出图和配音是 `paid`，合成是 `local_write`。已知工具故障编码为 `ToolError`，编程异常继续上抛。
+
+### 付费上限和审计
+
+每个 run 默认允许「镜头数 × 2」次付费调用。缓存校验通过时，即使额度已满也可以复用素材。
+缓存未命中时，runtime 在调用供应商前检查额度。到达上限返回 `APPROVAL_REQUIRED`，操作员可以
+用 `--paid-call-limit N` 指定新的总上限后重跑当前命令。
+
+```bash
+python -m pipeline.video runs/<run_id> --paid-call-limit 8
+```
+
+`pipeline.images` 和 `pipeline.voice` 也接受该参数。已用次数跨命令和进程重启累计，
+上限覆盖值只适用于本次命令。日志启用治理前的旧记录没有足够信息区分缓存和付费调用，
+因此累计从第一条含付费占用信息的记录开始。明确拒绝生成的调用会释放名额。超时、断网、
+下载失败等无法确认账单的结果保留名额。合成超时可重试，付费工具只允许重试供应商明确拒绝的业务限流。
+
+`tool_calls.jsonl` 每次追加 `decision` 和 `execution` 两条记录，通过 `invocation_id` 关联。
+前者记录放行、拒绝或待确认及其原因，付费决策可查已用次数、上限和规则来源。CLI 调高上限时
+会记录本地用户名。后者记录执行结果、跳过状态或错误码。两条都记录参数 SHA-256，避免写入原始参数。
+运行记录写入前会替换已知密钥 `MINIMAX_API_KEY` 和 `LLM_API_KEY` 的原始值。

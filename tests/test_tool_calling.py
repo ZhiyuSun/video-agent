@@ -36,16 +36,15 @@ class ToolCallingTests(TestCase):
         self.registry = ToolRegistry()
         self.registry.register(self.tool)
         self.disabled = set()
-        self.runtime = ToolRuntime(disabled=self.disabled)
+        self.runtime = ToolRuntime(disabled=self.disabled, paid_call_limit=20)
 
     def snapshot(self):
         return self.registry.snapshot({self.tool.name: self.tool.version}, run_dir=self.ctx.run_dir)
 
-    def records(self):
-        return [
-            json.loads(line)
-            for line in (self.ctx.run_dir / "tool_calls.jsonl").read_text(encoding="utf-8").splitlines()
-        ]
+    def records(self, kind="execution"):
+        path = self.ctx.run_dir / "tool_calls.jsonl"
+        rows = map(json.loads, path.read_text(encoding="utf-8").splitlines())
+        return [row for row in rows if row["type"] == kind]
 
     def invoke_image(self, arguments='{"shot": 2, "prompt": "自行车"}'):
         return self.runtime.invoke(self.snapshot(), ToolCall("call-1", self.tool.name, arguments), self.ctx)
@@ -75,7 +74,7 @@ class ToolCallingTests(TestCase):
         records = self.records()
         self.assertEqual(len(records), 8)
         self.assertTrue(all(
-            row["stage"] == "prepare" and row["status"] == "rejected" and row["error_code"] == "INVALID_ARGUMENT"
+            row["stage"] == "prepare" and row["status"] == "skipped" and row["error_code"] == "INVALID_ARGUMENT"
             and row["version"] == 1
             for row in records
         ))
@@ -89,7 +88,7 @@ class ToolCallingTests(TestCase):
         self.handler.assert_not_called()
         row, = self.records()
         self.assertEqual((row["stage"], row["status"], row["version"], row["error_code"]),
-                         ("prepare", "rejected", None, "TOOL_NOT_FOUND"))
+                         ("prepare", "skipped", None, "TOOL_NOT_FOUND"))
 
     def test_disabling_a_tool_rejects_an_existing_snapshot(self):
         snapshot = self.snapshot()
@@ -99,7 +98,7 @@ class ToolCallingTests(TestCase):
         self.handler.assert_not_called()
         row, = self.records()
         self.assertEqual((row["stage"], row["status"], row["version"], row["error_code"]),
-                         ("prepare", "rejected", 1, "TOOL_DISABLED"))
+                         ("prepare", "skipped", 1, "TOOL_DISABLED"))
         self.disabled.clear()
         self.assertFalse(self.runtime.invoke(snapshot, call, self.ctx)["is_error"])
         self.handler.assert_called_once()

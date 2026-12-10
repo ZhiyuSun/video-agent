@@ -5,19 +5,10 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Literal, TextIO
 
+from .redaction import redact_text_values, run_redactor
+
 
 EventType = Literal["run.started", "round.started", "round.finished", "run.completed", "run.failed"]
-
-
-def redact_text_values(value: object, redact: Callable[[str], str]) -> object:
-    # 在 JSON 编码前脱敏，避免密钥中的特殊字符转义后无法匹配。
-    if isinstance(value, str):
-        return redact(value)
-    if isinstance(value, dict):
-        return {key: redact_text_values(item, redact) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [redact_text_values(item, redact) for item in value]
-    return value
 
 
 class RunEventLog:
@@ -25,6 +16,7 @@ class RunEventLog:
         self._stream = stream
         self._run_id = run_id
         self._seq = 0
+        self._redact = run_redactor()
 
     def append(
         self,
@@ -38,7 +30,7 @@ class RunEventLog:
             "seq": self._seq,
             "ts": datetime.now(timezone.utc).isoformat(),
             "type": event_type,
-            "data": redact_text_values(data, redact),
+            "data": redact_text_values(data, lambda text: self._redact(redact(text))),
         }
         self._stream.write(json.dumps(event, ensure_ascii=False) + "\n")
         self._stream.flush()
