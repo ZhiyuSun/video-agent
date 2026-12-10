@@ -12,6 +12,15 @@ from tools.minimax import Currency, MiniMaxClient, MiniMaxError, json_object, re
 MODEL = "image-01"
 RATE_LIMIT_DELAYS = (1.0, 2.0)
 
+
+def image_payload(prompt: str, *, seed: int, width: int = 1280, height: int = 720) -> dict:
+    payload = {"model": MODEL, "prompt": prompt, "seed": seed, "n": 1, "response_format": "url"}
+    if (width, height) == (1280, 720):
+        payload["aspect_ratio"] = "16:9"
+    else:
+        payload.update(width=width, height=height)
+    return payload
+
 ImageErrorCode = Literal[
     "config_missing", "config_invalid", "invalid_request", "authentication",
     "insufficient_balance", "rate_limited", "content_sensitive", "no_image",
@@ -75,14 +84,9 @@ class MiniMaxImageTool(MiniMaxClient):
         if any(type(side) is not int or not 512 <= side <= 2048 or side % 8 for side in (width, height)):
             raise ImageToolError(code="invalid_request")
 
-        payload = {"model": MODEL, "prompt": prompt, "seed": seed, "n": 1, "response_format": "url"}
-        if (width, height) == (1280, 720):
-            payload["aspect_ratio"] = "16:9"
-        else:
-            payload.update(width=width, height=height)
-
         body = self._request_with_retry(
-            "/v1/image_generation", payload, delays=RATE_LIMIT_DELAYS,
+            "/v1/image_generation", image_payload(prompt, seed=seed, width=width, height=height),
+            delays=RATE_LIMIT_DELAYS,
         )
         trace_id = response_id(body, self.trace_field)
         success_count = json_object(body.get("metadata")).get("success_count")

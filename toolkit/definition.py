@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validat
 from pydantic_core import PydanticCustomError
 
 from schemas import Storyboard
+from toolkit.cache import MediaCache
 from tools.ffmpeg import FFmpeg, resolve_run_path
 from tools.image import MiniMaxImageTool
 from tools.tts import MiniMaxTTSTool
@@ -65,6 +66,7 @@ class ExecutionContext:
     image_client: MiniMaxImageTool | None = None
     voice_client: MiniMaxTTSTool | None = None
     renderer: FFmpeg | None = None
+    media_cache: MediaCache | None = None
 
     def __post_init__(self) -> None:
         run_dir = self.run_dir.resolve(strict=True)

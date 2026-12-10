@@ -48,7 +48,7 @@ class PipelineImagesTests(TestCase):
             patch("pipeline.images.MiniMaxImageTool.from_env", return_value=tool),
             patch("sys.stdout", new_callable=StringIO),
         ):
-            exit_code = main([str(self.run_dir)])
+            exit_code = main([str(self.run_dir), "--no-cache"])
         manifest = json.loads((self.run_dir / "images.json").read_text(encoding="utf-8"))
         return exit_code, manifest["shots"][0]
 

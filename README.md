@@ -20,6 +20,7 @@
 | `tests/` | 使用固定样例的本地单元测试与分镜自检 |
 | `evals/` | 真实模型输出的质量评测 |
 | `runs/` | 每次运行的产物，不入库 |
+| `cache/` | 跨 run 复用的图片和音频，不入库 |
 | `cli.py` | 命令行入口 |
 
 ## 配置
@@ -97,7 +98,6 @@ python -m pipeline.images runs/<run_id>
 `cost` 和币种 `currency`。国内站每张 0.025 CNY，国际站每张 0.0035 USD。
 [国内定价](https://platform.minimax.cn/docs/pricing/overview) · [国际定价](https://platform.minimax.io/docs/pricing/overview)
 有镜头失败时会处理完其他镜头，最后退出 1。用清单里的 `status` 和 `path` 判断当前产物。
-再次运行会重新请求出图，可能再次计费。
 
 MiniMax 明确返回 1002 时最多重试两次，分别等待 1 秒、2 秒。请求超时或断网
 可能已生成并扣费，程序不会自动重发。图片已生成但下载失败时，仍记录该次生成的
@@ -119,7 +119,7 @@ python -m pipeline.voice runs/<run_id>
 `cost` 和 `currency` 为 `null`。[MiniMax 同步语音合成](https://platform.minimax.cn/docs/api-reference/speech-t2a-http)
 
 只有业务码 1002、1039 会重试，最多两次。遇到其他工具错误会记录该镜失败并继续，
-有任一镜失败时命令退出 1。重新运行会重新请求合成，可能再次计费。
+有任一镜失败时命令退出 1。
 
 ## 从分镜生成 MP4
 
@@ -130,8 +130,7 @@ python -m pipeline.voice runs/<run_id>
 python -m pipeline.video runs/<run_id>
 ```
 
-命令依次生成图片、配音、合成，任一步失败即以非零状态退出。**重新运行会再次调用 MiniMax，
-出图和配音可能再次计费。** 已有图片和音频时，可用
+命令依次准备图片、配音、合成，任一步失败即以非零状态退出。已有图片和音频时，可用
 `python -m pipeline.render runs/<run_id>` 只做本地合成。
 
 每镜时长取分镜秒数和本地 MP3 时长的较大值，再向上对齐到 25 fps 的整帧。
@@ -140,12 +139,24 @@ python -m pipeline.video runs/<run_id>
 `ffprobe` 确认成片同时具有音频流和视频流，且与各镜渲染时长之和相差不超过 0.3 秒后，
 才写入标记成功的 `render.json`，其中记录分镜时长、音频时长、渲染计划、成片时长和 SHA-256。
 
+### 图片和配音缓存
+
+`pipeline.images`、`pipeline.voice` 和 `pipeline.video` 默认查项目目录下的 `cache/image/` 和
+`cache/voice/`。缓存键是 MiniMax 请求体和 `cache_version` 按键排序后计算的 SHA-256。请求体包含
+模型和实际生成参数，键里省略 `run_id` 和 API Key，同一项目的不同 run 可复用相同素材。
+上游模型以同一个名字改变行为或本地转码流程变化时，可提升 `cache_version` 使旧条目失效。
+
+成功的请求先原子写入 PNG 或 MP3，再原子写入同名 JSON，保留生成时间、产物 SHA-256 和原始元数据。
+两份文件都在且哈希吻合才会命中。命中时素材会写到当前 run，逐镜清单记录 `status: "cached"`、
+本次 `cost: 0`、原始 trace ID 和币种。`pipeline.video` 仍会重新渲染并校验 MP4。
+这三个命令都接受 `--no-cache`，绕过缓存的读写并重新请求 MiniMax，调用可能产生费用。
+
 ## Function Calling 工具
 
 | 工具 | 模型可传参数 | 成功结果 |
 | --- | --- | --- |
-| `generate_shot_image` | `shot`、`prompt` | 图片相对路径、费用和币种 |
-| `synthesize_shot_voice` | `shot`、`text` | 音频相对路径、时长、费用和币种 |
+| `generate_shot_image` | `shot`、`prompt` | 图片相对路径、费用、币种、是否命中缓存 |
+| `synthesize_shot_voice` | `shot`、`text` | 音频相对路径、时长、费用、币种、是否命中缓存 |
 | `render_video` | 空对象 `{}` | 成片相对路径、实测时长、SHA-256 |
 
 `toolkit` 管理工具定义和执行，`tools` 提供 MiniMax 和 FFmpeg 适配器。

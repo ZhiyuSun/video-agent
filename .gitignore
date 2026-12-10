@@ -6,3 +6,5 @@ __pycache__/
 # 每次运行的产物（分镜 JSON、音频、图片、MP4、日志）
 runs/*
 !runs/.gitkeep
+
+/cache/

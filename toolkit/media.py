@@ -7,15 +7,16 @@ from typing import Annotated
 from pydantic import Field, StringConstraints
 
 from toolkit.artifacts import write_atomic, write_shot_record
+from toolkit.cache import CacheEntry
 from toolkit.composition import render_run
 from toolkit.definition import ExecutionContext, ShotInput, ToolDefinition, ToolSchema
 from toolkit.registry import ToolRegistry, ToolSnapshot
 from toolkit.runtime import ToolRuntime
 from tools.image import MODEL as IMAGE_MODEL
-from tools.image import ImageMetadata, ImageToolError
+from tools.image import ImageMetadata, ImageToolError, image_payload
 from tools.minimax import Currency
 from tools.tts import MODEL as VOICE_MODEL
-from tools.tts import TTSToolError
+from tools.tts import TTSToolError, VoiceMetadata, voice_payload
 
 VOICE_ID = "Chinese (Mandarin)_Lyrical_Voice"
 
@@ -43,6 +44,7 @@ class PaidMediaOutput(ToolSchema):
     path: RunRelativePath
     cost: float | None = Field(ge=0)
     currency: Currency | None
+    cached: bool
 
 
 class GenerateShotImageOutput(PaidMediaOutput):
@@ -60,7 +62,8 @@ class RenderVideoOutput(ToolSchema):
 
 
 def generate_shot_image(args: GenerateShotImageInput, ctx: ExecutionContext) -> dict[str, object]:
-    if ctx.image_client is None:
+    client = ctx.image_client
+    if client is None:
         raise ImageToolError(code="config_missing")
     seed = args.shot
     relative_path = f"images/shot_{args.shot:02d}.png"
@@ -71,7 +74,14 @@ def generate_shot_image(args: GenerateShotImageInput, ctx: ExecutionContext) -> 
     record = {"shot": args.shot, "prompt": args.prompt}
 
     try:
-        result = ctx.image_client.generate(args.prompt, seed=seed)
+        if ctx.media_cache is None:
+            result = client.generate(args.prompt, seed=seed)
+            content, metadata, cached = result.content, result.metadata, False
+        else:
+            content, metadata, cached = ctx.media_cache.get_or_generate(
+                "image", image_payload(args.prompt, seed=seed), CacheEntry[ImageMetadata],
+                lambda: client.generate(args.prompt, seed=seed),
+            )
     except ImageToolError as exc:
         metadata = exc.metadata or ImageMetadata(model=IMAGE_MODEL, seed=seed, trace_id=exc.trace_id)
         record.update(
@@ -82,14 +92,17 @@ def generate_shot_image(args: GenerateShotImageInput, ctx: ExecutionContext) -> 
         raise
 
     render_manifest.unlink(missing_ok=True)
-    write_atomic(path, result.content)
-    record.update(status="success", path=relative_path, **asdict(result.metadata))
+    write_atomic(path, content)
+    record.update(status="cached" if cached else "success", path=relative_path, **asdict(metadata))
+    if cached:
+        record["cost"] = 0.0
     write_shot_record(manifest, record, shot_count=len(ctx.storyboard.shots))
-    return {"path": relative_path, "cost": result.metadata.cost, "currency": result.metadata.currency}
+    return {"path": relative_path, "cost": record["cost"], "currency": metadata.currency, "cached": cached}
 
 
 def synthesize_shot_voice(args: SynthesizeShotVoiceInput, ctx: ExecutionContext) -> dict[str, object]:
-    if ctx.voice_client is None:
+    client = ctx.voice_client
+    if client is None:
         raise TTSToolError(code="config_missing")
     shot = ctx.storyboard.shots[args.shot - 1]
     relative_path = f"audio/shot_{args.shot:02d}.mp3"
@@ -101,7 +114,14 @@ def synthesize_shot_voice(args: SynthesizeShotVoiceInput, ctx: ExecutionContext)
         "shot": args.shot, "narration": args.text, "voice_id": VOICE_ID, "storyboard_seconds": shot.seconds,
     }
     try:
-        result = ctx.voice_client.synthesize(args.text, voice_id=VOICE_ID)
+        if ctx.media_cache is None:
+            result = client.synthesize(args.text, voice_id=VOICE_ID)
+            content, metadata, cached = result.content, result.metadata, False
+        else:
+            content, metadata, cached = ctx.media_cache.get_or_generate(
+                "voice", voice_payload(args.text, voice_id=VOICE_ID), CacheEntry[VoiceMetadata],
+                lambda: client.synthesize(args.text, voice_id=VOICE_ID),
+            )
     except TTSToolError as exc:
         record.update(
             status="failed", path=None, actual_seconds=None, delta_seconds=None,
@@ -112,18 +132,20 @@ def synthesize_shot_voice(args: SynthesizeShotVoiceInput, ctx: ExecutionContext)
         write_shot_record(manifest, record, shot_count=len(ctx.storyboard.shots))
         raise
 
-    length_ms = result.metadata.audio_length_ms
+    length_ms = metadata.audio_length_ms
     render_manifest.unlink(missing_ok=True)
-    write_atomic(path, result.content)
+    write_atomic(path, content)
     record.update(
-        status="success", path=relative_path, actual_seconds=length_ms / 1000,
+        status="cached" if cached else "success", path=relative_path, actual_seconds=length_ms / 1000,
         delta_seconds=(length_ms - shot.seconds * 1000) / 1000,
-        **asdict(result.metadata),
+        **asdict(metadata),
     )
+    if cached:
+        record["cost"] = 0.0
     write_shot_record(manifest, record, shot_count=len(ctx.storyboard.shots))
     return {
         "path": relative_path, "duration_seconds": length_ms / 1000,
-        "cost": result.metadata.cost, "currency": result.metadata.currency,
+        "cost": record["cost"], "currency": metadata.currency, "cached": cached,
     }
 
 

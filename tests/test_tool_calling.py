@@ -29,7 +29,9 @@ class ToolCallingTests(TestCase):
             ],
         }, context={"target_seconds": 4})
         self.ctx = ExecutionContext(run_id=run_dir.name, run_dir=run_dir, storyboard=storyboard)
-        self.handler = Mock(return_value={"path": "images/shot_02.png", "cost": 0.025, "currency": "CNY"})
+        self.handler = Mock(return_value={
+            "path": "images/shot_02.png", "cost": 0.025, "currency": "CNY", "cached": False,
+        })
         self.tool = replace(GENERATE_SHOT_IMAGE, handler=self.handler)
         self.registry = ToolRegistry()
         self.registry.register(self.tool)
@@ -127,7 +129,7 @@ class ToolCallingTests(TestCase):
         result = self.invoke_image()
         self.assertEqual(result, {
             "tool_call_id": "call-1", "is_error": False,
-            "content": '{"path":"images/shot_02.png","cost":0.025,"currency":"CNY"}',
+            "content": '{"path":"images/shot_02.png","cost":0.025,"currency":"CNY","cached":false}',
         })
         self.assertIs(self.handler.call_args.args[1], self.ctx)
         for invalid in (
@@ -137,7 +139,7 @@ class ToolCallingTests(TestCase):
             {"path": "shot.png", "cost": None, "currency": None, "trace_id": "internal"},
         ):
             with self.subTest(invalid=invalid):
-                self.handler.return_value = invalid
+                self.handler.return_value = {"cached": False, **invalid}
                 self.assert_error(self.invoke_image(), "INVALID_OUTPUT")
         for row in self.records()[1:]:
             self.assertEqual((row["stage"], row["status"], row["error_code"]),

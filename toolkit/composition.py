@@ -20,7 +20,9 @@ def render_run(storyboard: Storyboard, *, renderer: FFmpeg) -> dict:
     segment_dir.mkdir(exist_ok=True)
     # 逐镜配音可能换过文案，字幕要跟实际保存的旁白一致。
     voice_records = read_shot_manifest(renderer.path_in_run(run_dir / "voice.json"))
-    subtitles = {record["shot"]: record["narration"] for record in voice_records if record["status"] == "success"}
+    subtitles = {
+        record["shot"]: record["narration"] for record in voice_records if record["status"] in {"success", "cached"}
+    }
     segments = []
     records = []
 
