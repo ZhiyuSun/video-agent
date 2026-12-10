@@ -8,19 +8,22 @@ from pathlib import Path
 import httpx
 
 from pipeline.artifacts import read_storyboard
-from tools.definition import ExecutionContext, ToolCall, call_tool
+from toolkit.definition import ExecutionContext, ToolCall
+from toolkit.media import start_media_run
+from toolkit.registry import ToolSnapshot, ToolSnapshotError
+from toolkit.runtime import ToolRuntime
+from tools.ffmpeg import RunPathError
 from tools.image import ImageToolError, MiniMaxImageTool
-from tools.media import MEDIA_TOOLS
 
 
-def generate_run_images(ctx: ExecutionContext) -> bool:
+def generate_run_images(ctx: ExecutionContext, *, runtime: ToolRuntime, snapshot: ToolSnapshot) -> bool:
     all_succeeded = True
     for shot in ctx.storyboard.shots:
         call = ToolCall(
             f"image-{shot.shot}", "generate_shot_image",
             json.dumps({"shot": shot.shot, "prompt": shot.visual}, ensure_ascii=False),
         )
-        if call_tool(MEDIA_TOOLS, call, ctx)["is_error"]:
+        if runtime.invoke(snapshot, call, ctx)["is_error"]:
             all_succeeded = False
     return all_succeeded
 
@@ -35,6 +38,12 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as exc:
         parser.error(f"无法读取分镜（{type(exc).__name__}）")
 
+    try:
+        runtime, snapshot = start_media_run(args.run_dir)
+    except (OSError, RunPathError, ToolSnapshotError) as exc:
+        print(f"出图失败：{exc}", file=sys.stderr)
+        return 1
+
     with httpx.Client(timeout=httpx.Timeout(90.0, connect=10.0)) as client:
         try:
             tool = MiniMaxImageTool.from_env(client=client)
@@ -44,7 +53,11 @@ def main(argv: list[str] | None = None) -> int:
         ctx = ExecutionContext(
             run_id=args.run_dir.resolve().name, run_dir=args.run_dir, storyboard=storyboard, image_client=tool,
         )
-        succeeded = generate_run_images(ctx)
+        try:
+            succeeded = generate_run_images(ctx, runtime=runtime, snapshot=snapshot)
+        except (OSError, RunPathError) as exc:
+            print(f"出图失败：{exc}", file=sys.stderr)
+            return 1
 
     print(f"{'出图完成' if succeeded else '部分或全部镜头出图失败'}，记录见 {args.run_dir / 'images.json'}")
     return 0 if succeeded else 1

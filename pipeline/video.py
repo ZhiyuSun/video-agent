@@ -11,7 +11,9 @@ from pipeline.artifacts import read_storyboard
 from pipeline.images import generate_run_images
 from pipeline.render import call_render_video
 from pipeline.voice import generate_run_voice
-from tools.definition import ExecutionContext
+from toolkit.definition import ExecutionContext
+from toolkit.media import start_media_run
+from toolkit.registry import ToolSnapshotError
 from tools.ffmpeg import FFmpeg, FFmpegError
 from tools.image import MiniMaxImageTool
 from tools.minimax import MiniMaxError
@@ -31,6 +33,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     try:
+        runtime, snapshot = start_media_run(args.run_dir)
         renderer = FFmpeg(args.run_dir, font_path=args.font)
         renderer.check_requirements()
         run_dir = renderer.run_dir
@@ -45,15 +48,15 @@ def main(argv: list[str] | None = None) -> int:
                 run_id=run_dir.name, run_dir=run_dir, storyboard=storyboard,
                 image_client=image_tool, voice_client=voice_tool, renderer=renderer,
             )
-            if not generate_run_images(ctx):
+            if not generate_run_images(ctx, runtime=runtime, snapshot=snapshot):
                 print(f"出图失败，记录见 {run_dir / 'images.json'}", file=sys.stderr)
                 return 1
-            if not generate_run_voice(ctx):
+            if not generate_run_voice(ctx, runtime=runtime, snapshot=snapshot):
                 print(f"配音失败，记录见 {run_dir / 'voice.json'}", file=sys.stderr)
                 return 1
 
-        reply = call_render_video(ctx)
-    except (FFmpegError, MiniMaxError, OSError) as exc:
+        reply = call_render_video(ctx, runtime=runtime, snapshot=snapshot)
+    except (FFmpegError, MiniMaxError, OSError, ToolSnapshotError) as exc:
         print(f"成片失败：{exc}", file=sys.stderr)
         return 1
 

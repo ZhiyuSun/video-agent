@@ -148,7 +148,12 @@ python -m pipeline.video runs/<run_id>
 | `synthesize_shot_voice` | `shot`、`text` | 音频相对路径、时长、费用和币种 |
 | `render_video` | 空对象 `{}` | 成片相对路径、实测时长、SHA-256 |
 
-`tools.media.MEDIA_TOOLS` 提供三个定义，`to_model_tool()` 导出模型可见的输入 Schema。
-运行目录、分镜和客户端由 `ExecutionContext` 提供，镜头编号在任何外部调用前校验。
-`pipeline.video` 和各阶段命令共用 `call_tool`。它校验输入和输出，把已知工具故障编码为
-`ToolError`，并把编程异常继续向上传递。模型驱动的审片流程在后续接入。
+`toolkit` 管理工具定义和执行，`tools` 提供 MiniMax 和 FFmpeg 适配器。
+`ToolRegistry` 按工具名和版本注册定义，三个工具目前均为 v1。`ToolSnapshot.provider_tools()`
+导出模型可见的输入 Schema。每个 run 的 `tools.json` 记录工具名、版本和 Input Schema 的
+SHA-256。再次操作同一目录会沿用固定的版本和指纹。
+
+`pipeline.video` 和各阶段命令共用 `ToolRuntime.invoke`。准备阶段校验参数和镜头范围，
+执行阶段调用 handler，收尾阶段校验输出并组装响应。停用名单由构造参数 `disabled` 注入，
+每次调用实时读取。每次调用在 `tool_calls.jsonl` 中追加一行，记录阶段、状态、错误码、
+耗时和原始参数的 SHA-256。已知工具故障编码为 `ToolError`，编程异常记一条失败记录后继续上抛。

@@ -6,14 +6,16 @@ import sys
 from pathlib import Path
 
 from pipeline.artifacts import read_storyboard
-from pipeline.composition import render_run as render_run
-from tools.definition import ExecutionContext, ToolCall, ToolResult, call_tool
+from toolkit.composition import render_run as render_run
+from toolkit.definition import ExecutionContext, ToolCall, ToolResult
+from toolkit.media import start_media_run
+from toolkit.registry import ToolSnapshot, ToolSnapshotError
+from toolkit.runtime import ToolRuntime
 from tools.ffmpeg import FFmpeg, FFmpegError
-from tools.media import MEDIA_TOOLS
 
 
-def call_render_video(ctx: ExecutionContext) -> ToolResult:
-    return call_tool(MEDIA_TOOLS, ToolCall("render", "render_video", "{}"), ctx)
+def call_render_video(ctx: ExecutionContext, *, runtime: ToolRuntime, snapshot: ToolSnapshot) -> ToolResult:
+    return runtime.invoke(snapshot, ToolCall("render", "render_video", "{}"), ctx)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -29,13 +31,14 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     try:
+        runtime, snapshot = start_media_run(args.run_dir)
         renderer = FFmpeg(args.run_dir, font_path=args.font)
         renderer.check_requirements()
         ctx = ExecutionContext(
             run_id=renderer.run_dir.name, run_dir=renderer.run_dir, storyboard=storyboard, renderer=renderer,
         )
-        reply = call_render_video(ctx)
-    except (FFmpegError, OSError) as exc:
+        reply = call_render_video(ctx, runtime=runtime, snapshot=snapshot)
+    except (FFmpegError, OSError, ToolSnapshotError) as exc:
         print(f"合成失败：{exc}", file=sys.stderr)
         return 1
     result = json.loads(reply["content"])

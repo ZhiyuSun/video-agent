@@ -1,13 +1,16 @@
 """三种视频工具的模型契约与逐镜处理。"""
 
 from dataclasses import asdict
+from pathlib import Path
 from typing import Annotated
 
 from pydantic import Field, StringConstraints
 
-from pipeline.artifacts import write_atomic, write_shot_record
-from pipeline.composition import render_run
-from tools.definition import ExecutionContext, ShotInput, ToolDefinition, ToolSchema
+from toolkit.artifacts import write_atomic, write_shot_record
+from toolkit.composition import render_run
+from toolkit.definition import ExecutionContext, ShotInput, ToolDefinition, ToolSchema
+from toolkit.registry import ToolRegistry, ToolSnapshot
+from toolkit.runtime import ToolRuntime
 from tools.image import MODEL as IMAGE_MODEL
 from tools.image import ImageMetadata, ImageToolError
 from tools.minimax import Currency
@@ -136,6 +139,7 @@ def render_video(args: RenderVideoInput, ctx: ExecutionContext) -> dict[str, obj
 
 
 GENERATE_SHOT_IMAGE = ToolDefinition(
+    version=1,
     name="generate_shot_image",
     description="为当前分镜的指定镜头生成并保存一张图片。",
     input_model=GenerateShotImageInput,
@@ -143,6 +147,7 @@ GENERATE_SHOT_IMAGE = ToolDefinition(
     handler=generate_shot_image,
 )
 SYNTHESIZE_SHOT_VOICE = ToolDefinition(
+    version=1,
     name="synthesize_shot_voice",
     description="为当前分镜的指定镜头合成并保存一段旁白。",
     input_model=SynthesizeShotVoiceInput,
@@ -150,6 +155,7 @@ SYNTHESIZE_SHOT_VOICE = ToolDefinition(
     handler=synthesize_shot_voice,
 )
 RENDER_VIDEO = ToolDefinition(
+    version=1,
     name="render_video",
     description="用当前分镜已保存的素材合成并验证 MP4。",
     input_model=RenderVideoInput,
@@ -158,3 +164,11 @@ RENDER_VIDEO = ToolDefinition(
 )
 
 MEDIA_TOOLS = {tool.name: tool for tool in (GENERATE_SHOT_IMAGE, SYNTHESIZE_SHOT_VOICE, RENDER_VIDEO)}
+
+
+def start_media_run(run_dir: Path) -> tuple[ToolRuntime, ToolSnapshot]:
+    registry = ToolRegistry()
+    for tool in MEDIA_TOOLS.values():
+        registry.register(tool)
+    routes = {name: tool.version for name, tool in MEDIA_TOOLS.items()}
+    return ToolRuntime(), registry.snapshot(routes, run_dir=run_dir)
