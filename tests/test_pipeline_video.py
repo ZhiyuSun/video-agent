@@ -285,11 +285,11 @@ class VideoCommandTests(TestCase):
             patch("toolkit.media.getuser", return_value="test-operator"),
             patch("sys.stdout", new_callable=StringIO),
         ):
-            self.assertEqual(video.main([str(run_dir)]), 0)
-            self.assertEqual(video.main([str(run_dir), "--no-cache", "--paid-call-limit", "4"]), 0)
+            self.assertEqual(video.main([str(run_dir), "--sync-voice"]), 0)
+            self.assertEqual(video.main([str(run_dir), "--sync-voice", "--no-cache", "--paid-call-limit", "4"]), 0)
             self.assertEqual((run_dir / "images/shot_01.png").read_bytes(), b"fresh png")
             self.assertEqual((run_dir / "audio/shot_01.mp3").read_bytes(), b"fresh mp3")
-            self.assertEqual(video.main([str(run_dir)]), 0)
+            self.assertEqual(video.main([str(run_dir), "--sync-voice"]), 0)
 
         self.assertEqual((run_dir / "images/shot_01.png").read_bytes(), first_image.content)
         self.assertEqual((run_dir / "audio/shot_01.mp3").read_bytes(), first_voice.content)
@@ -332,7 +332,7 @@ class VideoCommandTests(TestCase):
                     patch("sys.stdout", new_callable=StringIO),
                     patch("sys.stderr", new_callable=StringIO),
                 ):
-                    status = video.main([directory, "--no-cache"])
+                    status = video.main([directory, "--sync-voice", "--no-cache"])
 
                 expected = ["generate_shot_image", "synthesize_shot_voice", "render_video"]
                 if failing_stage:

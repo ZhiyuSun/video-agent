@@ -43,6 +43,7 @@ ToolErrorCode = Literal[
     "CONFIG_INVALID", "AUTHENTICATION", "INSUFFICIENT_BALANCE", "RATE_LIMITED",
     "CONTENT_SENSITIVE", "NO_IMAGE", "INVALID_CHARACTERS", "UPSTREAM_ERROR",
     "INVALID_RESPONSE", "TIMEOUT", "NETWORK", "DOWNLOAD_FAILED", "INVALID_RUN_PATH", "RENDER_FAILED",
+    "VOICE_TASK_UNKNOWN", "VOICE_TASK_MISMATCH", "VOICE_TASK_FAILED", "VOICE_TASK_EXPIRED",
 ]
 ToolRisk = Literal["read", "local_write", "paid"]
 
@@ -68,6 +69,9 @@ class ExecutionContext:
     voice_client: MiniMaxTTSTool | None = None
     renderer: FFmpeg | None = None
     media_cache: MediaCache | None = None
+    async_voice: bool = False
+    resubmit_unknown: bool = False
+    voice_progress: Callable[[str], None] = print
 
     def __post_init__(self) -> None:
         run_dir = self.run_dir.resolve(strict=True)
@@ -95,6 +99,7 @@ class ToolDefinition(Generic[Input, Output]):
     handler: Callable[[Input, ExecutionContext], Output | dict[str, object]]
     risk: ToolRisk
     cached_handler: Callable[[Input, ExecutionContext], Callable[[], Output | dict[str, object]] | None] | None = None
+    resume_handler: Callable[[Input, ExecutionContext], Callable[[], Output | dict[str, object]] | None] | None = None
     error_model: ClassVar[type[ToolError]] = ToolError
 
     def to_model_tool(self) -> dict:

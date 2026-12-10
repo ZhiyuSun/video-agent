@@ -11,7 +11,7 @@ from pipeline.artifacts import read_storyboard
 from pipeline.options import add_paid_call_limit
 from pipeline.images import generate_run_images
 from pipeline.render import call_render_video
-from pipeline.voice import generate_run_voice
+from pipeline.voice import add_voice_options, generate_run_voice, print_voice_progress
 from toolkit.cache import MediaCache
 from toolkit.definition import ExecutionContext
 from toolkit.media import start_media_run
@@ -28,6 +28,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--font", type=Path, help="用于烧录字幕的 CJK 字体文件")
     parser.add_argument("--no-cache", action="store_true", help="重新出图和配音，不读写缓存")
     add_paid_call_limit(parser)
+    add_voice_options(parser)
     args = parser.parse_args(argv)
 
     try:
@@ -52,12 +53,14 @@ def main(argv: list[str] | None = None) -> int:
                 run_id=run_dir.name, run_dir=run_dir, storyboard=storyboard,
                 image_client=image_tool, voice_client=voice_tool, renderer=renderer,
                 media_cache=None if args.no_cache else MediaCache(),
+                async_voice=not args.sync_voice, resubmit_unknown=args.resubmit_unknown,
+                voice_progress=print_voice_progress,
             )
             if not generate_run_images(ctx, runtime=runtime, snapshot=snapshot):
                 print(f"出图失败，记录见 {run_dir / 'images.json'}", file=sys.stderr)
                 return 1
             if not generate_run_voice(ctx, runtime=runtime, snapshot=snapshot):
-                print(f"配音失败，记录见 {run_dir / 'voice.json'}", file=sys.stderr)
+                print(f"配音失败，记录见 {run_dir / ('voice.json' if args.sync_voice else 'voice_tasks.json')}", file=sys.stderr)
                 return 1
 
         reply = call_render_video(ctx, runtime=runtime, snapshot=snapshot)

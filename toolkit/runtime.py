@@ -19,7 +19,7 @@ from toolkit.registry import ToolSnapshot
 from tools.ffmpeg import FFmpegError, FFmpegTimeout, RunPathError
 from tools.image import ImageToolError
 from tools.minimax import is_explicit_rate_limit
-from tools.tts import TTSToolError
+from tools.tts import TTSToolError, VoiceTaskError
 
 _PROVIDER_ERRORS: dict[str, tuple[ToolErrorCode, str]] = {
     "config_missing": ("CONFIG_MISSING", "缺少服务配置"),
@@ -35,6 +35,10 @@ _PROVIDER_ERRORS: dict[str, tuple[ToolErrorCode, str]] = {
     "timeout": ("TIMEOUT", "服务请求超时"),
     "network": ("NETWORK", "服务连接失败"),
     "download_failed": ("DOWNLOAD_FAILED", "生成的图片下载失败"),
+    "voice_task_unknown": ("VOICE_TASK_UNKNOWN", "提交结果未知，请核实供应商账单和任务后再决定是否重提"),
+    "voice_task_mismatch": ("VOICE_TASK_MISMATCH", "请使用提交时的分镜和 MiniMax 站点恢复配音任务"),
+    "voice_task_failed": ("VOICE_TASK_FAILED", "供应商报告配音任务失败"),
+    "voice_task_expired": ("VOICE_TASK_EXPIRED", "远端配音产物已过期"),
 }
 
 # 这些错误表示请求没有进入生成。超时、断网、未知响应和下载失败都可能已计费。
@@ -107,10 +111,13 @@ class ToolRuntime:
                 try:
                     args = self._prepare(tool, call, ctx)
                     assert tool is not None
-                    cached = tool.cached_handler(args, ctx) if paid and tool.cached_handler is not None else None
+                    resumed = tool.resume_handler(args, ctx) if tool.resume_handler is not None else None
+                    cached = None
+                    if resumed is None and paid and tool.cached_handler is not None:
+                        cached = tool.cached_handler(args, ctx)
                     if paid:
                         used = paid_calls_used(log)
-                        if cached is None and used >= limit:
+                        if resumed is None and cached is None and used >= limit:
                             raise _ToolFailure(ToolError(
                                 code="APPROVAL_REQUIRED", message=f"已用 {used}/{limit} 次付费调用，需要操作员提高上限",
                             ))
@@ -123,14 +130,16 @@ class ToolRuntime:
                     decision_written = True
                     outcome = exc
                 else:
-                    reserved = paid and cached is None
+                    reserved = paid and resumed is None and cached is None
                     reason = "paid_budget_available" if reserved else "non_paid_tool"
                     if cached is not None:
                         reason = "cache_hit"
+                    if resumed is not None:
+                        reason = "resume_existing_task"
                     write_decision("allow", reason)
                     decision_written = True
                     stage = "execute"
-                    handler = cached if cached is not None else partial(tool.handler, args, ctx)
+                    handler = resumed or cached or partial(tool.handler, args, ctx)
                     try:
                         outcome = self._execute(tool, handler)
                     except _ToolFailure as exc:
@@ -182,7 +191,8 @@ class ToolRuntime:
             # 付费工具只认供应商明确拒绝的业务限流，不能凭异常自报可重试。
             retryable = is_explicit_rate_limit(exc) if tool.risk == "paid" else exc.retryable
             raise _ToolFailure(
-                ToolError(code=code, message=message, retryable=retryable), no_charge=code in _NO_CHARGE_ERRORS,
+                ToolError(code=code, message=message, retryable=retryable),
+                no_charge=code in _NO_CHARGE_ERRORS and not isinstance(exc, VoiceTaskError),
             ) from None
         except RunPathError:
             raise _ToolFailure(

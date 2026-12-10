@@ -113,14 +113,22 @@ python -m pipeline.voice runs/<run_id>
 ```
 
 每镜使用 `speech-2.8-turbo` 和固定音色 `Chinese (Mandarin)_Lyrical_Voice`。
-同步接口把 MP3 用 hex 放进响应，解码后保存为 `audio/shot_01.mp3` 等文件。
-`voice.json` 记录分镜秒数、MiniMax 返回的音频时长和差值
+默认提交异步任务，轮询后从 MiniMax 返回的 TAR 读取 MP3，保存为 `audio/shot_01.mp3` 等文件。
+`voice.json` 记录分镜秒数、TAR 内 `.extra` 的音频时长（缺失时用 `ffprobe`）和差值
 `delta_seconds = actual_seconds - storyboard_seconds`。正值表示配音比镜头长。
 费用按站点标价和 MiniMax 返回的 `usage_characters` 计算，缺用量或站点价格时
-`cost` 和 `currency` 为 `null`。[MiniMax 同步语音合成](https://platform.minimax.cn/docs/api-reference/speech-t2a-http)
+`cost` 和 `currency` 为 `null`。[MiniMax 异步提交接口](https://platform.minimax.cn/docs/api-reference/speech-t2a-async-create)
 
-只有业务码 1002、1039 会重试，最多两次。遇到其他工具错误会记录该镜失败并继续，
-有任一镜失败时命令退出 1。
+每镜的提交历史保存在 `voice_tasks.json`。发请求前写入 `submitting`，收到任务号后立即原子写入
+`submitted`。Ctrl+C 或进程被杀后，对同一运行目录重跑即可按原任务号查询，查询和下载不占付费额度。
+已成功且本地 MP3 哈希匹配的镜头直接跳过。供应商明确报告任务过期或下载返回 HTTP 404/410 时，
+台账会保留旧任务并标记过期，每镜本次最多重新提交一次，仍受付费上限约束。
+
+停在 `submitting` 且没有任务号，或提交时发生结果不明的故障，台账会标记 `unknown`。
+确认供应商的任务和账单后，可用 `--resubmit-unknown` 允许再次付费提交，原记录会保留。
+提交时只有明确拒绝生成的业务码 1002、1039 会重试，最多两次。查询暂时出错或轮询超时后，
+任务号会保留，下一次启动可以接着查。有任一镜失败时配音命令退出 1。
+没有异步台账的运行可用 `--sync-voice` 走原同步接口。
 
 ## 从分镜生成 MP4
 
@@ -159,7 +167,8 @@ macOS 和 Linux 上，每条命令在独立进程组里运行，超时后终止�
 成功的请求先原子写入 PNG 或 MP3，再原子写入同名 JSON，保留生成时间、产物 SHA-256 和原始元数据。
 两份文件都在且哈希吻合才会命中。命中时素材会写到当前 run，逐镜清单记录 `status: "cached"`、
 本次 `cost: 0`、原始 trace ID 和币种。`pipeline.video` 仍会重新渲染并校验 MP4。
-这三个命令都接受 `--no-cache`，绕过缓存的读写并重新请求 MiniMax，调用可能产生费用。
+这三个命令都接受 `--no-cache`，绕过跨运行缓存读写。出图和新配音请求可能产生费用。
+同一运行内的异步任务仍由 `voice_tasks.json` 恢复。
 
 ## Function Calling 工具
 
