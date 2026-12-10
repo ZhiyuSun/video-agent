@@ -177,6 +177,7 @@ class ToolCallingTests(TestCase):
             (ImageToolError(code="rate_limited", provider_code=1002), "RATE_LIMITED", True),
             (TTSToolError(code="rate_limited", provider_code=1039), "RATE_LIMITED", True),
             (ImageToolError(code="rate_limited", http_status=429), "RATE_LIMITED", False),
+            (ImageToolError(code="timeout"), "TIMEOUT", False),
             (TTSToolError(code="timeout", provider_code=1001), "TIMEOUT", False),
             (ImageToolError(code="network"), "NETWORK", False),
             (ImageToolError(code="download_failed"), "DOWNLOAD_FAILED", False),

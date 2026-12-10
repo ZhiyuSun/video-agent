@@ -11,7 +11,7 @@ from toolkit.definition import (
     ArgumentIssue, ExecutionContext, ToolCall, ToolDefinition, ToolError, ToolErrorCode, ToolResult, ToolSchema,
 )
 from toolkit.registry import ToolSnapshot
-from tools.ffmpeg import FFmpegError, RunPathError
+from tools.ffmpeg import FFmpegError, FFmpegTimeout, RunPathError
 from tools.image import ImageToolError
 from tools.tts import TTSToolError
 
@@ -109,6 +109,8 @@ class ToolRuntime:
             raise _ToolFailure(ToolError(code=code, message=message, retryable=exc.retryable)) from None
         except RunPathError:
             raise _ToolFailure(ToolError(code="INVALID_RUN_PATH", message="素材或产物路径不在当前运行目录内")) from None
+        except FFmpegTimeout:
+            raise _ToolFailure(ToolError(code="TIMEOUT", message="视频合成超时，可安全重试", retryable=True)) from None
         except FFmpegError:
             raise _ToolFailure(ToolError(code="RENDER_FAILED", message="视频渲染或成片校验失败")) from None
 
