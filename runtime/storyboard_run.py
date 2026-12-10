@@ -18,7 +18,8 @@ from agent.generation import (
 from llm_types import Message, ModelCallError, ModelCallErrorCode
 from schemas import Storyboard
 
-from .events import RunEventLog, redact_text_values
+from .events import RunEventLog
+from .redaction import redact_text_values, run_redactor
 from .gateway import GatewayTransport, ModelGateway
 from .pricing import CostBreakdown, CostTotal, TokenUsage
 
@@ -208,8 +209,9 @@ def _generate_and_write(
     if storyboard is not None:
         artifacts["storyboard.json"] = storyboard.model_dump(mode="json")
     artifacts["run.json"] = run
+    redact = run_redactor()
     for name, data in artifacts.items():
-        safe_data = redact_text_values(data, model.redact)
+        safe_data = redact_text_values(data, lambda value: redact(model.redact(value)))
         content = json.dumps(safe_data, ensure_ascii=False, indent=2)
         (run_dir / name).write_text(content + "\n", encoding="utf-8")
 

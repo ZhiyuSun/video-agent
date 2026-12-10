@@ -8,6 +8,7 @@ from pathlib import Path
 import httpx
 
 from pipeline.artifacts import read_storyboard
+from pipeline.options import add_paid_call_limit
 from toolkit.cache import MediaCache
 from toolkit.definition import ExecutionContext, ToolCall
 from toolkit.media import start_media_run
@@ -33,6 +34,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dir", type=Path, help="包含 storyboard.json 的运行目录")
     parser.add_argument("--no-cache", action="store_true", help="重新出图，不读写缓存")
+    add_paid_call_limit(parser)
     args = parser.parse_args(argv)
 
     try:
@@ -41,7 +43,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"无法读取分镜（{type(exc).__name__}）")
 
     try:
-        runtime, snapshot = start_media_run(args.run_dir)
+        runtime, snapshot = start_media_run(args.run_dir, paid_call_limit=args.paid_call_limit)
     except (OSError, RunPathError, ToolSnapshotError) as exc:
         print(f"出图失败：{exc}", file=sys.stderr)
         return 1

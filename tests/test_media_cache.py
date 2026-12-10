@@ -40,7 +40,7 @@ class MediaCacheTests(TestCase):
 
     def invoke(self, name, args, ctx=None):
         ctx = self.ctx if ctx is None else ctx
-        runtime, snapshot = start_media_run(ctx.run_dir)
+        runtime, snapshot = start_media_run(ctx.run_dir, paid_call_limit=20, approved_by="test")
         reply = runtime.invoke(snapshot, ToolCall("call-1", name, json.dumps(args)), ctx)
         return json.loads(reply["content"])
 
@@ -120,7 +120,7 @@ class MediaCacheTests(TestCase):
             with self.subTest(kind=kind):
                 client_call.side_effect = error
                 self.assertEqual(call()["error"]["code"], "TIMEOUT")
-                self.assertEqual(list((self.root / "cache" / kind).iterdir()), [])
+                self.assertEqual(list((self.root / "cache" / kind).glob("*")), [])
                 client_call.side_effect = None
                 self.assertFalse(call()["cached"])
                 self.assertEqual(client_call.call_count, 2)

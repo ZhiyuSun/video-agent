@@ -1,11 +1,14 @@
 """三种视频工具的模型契约与逐镜处理。"""
 
 from dataclasses import asdict
+from functools import partial
+from getpass import getuser
 from pathlib import Path
 from typing import Annotated
 
 from pydantic import Field, StringConstraints
 
+from runtime.redaction import run_redactor
 from toolkit.artifacts import write_atomic, write_shot_record
 from toolkit.cache import CacheEntry
 from toolkit.composition import render_run
@@ -61,10 +64,10 @@ class RenderVideoOutput(ToolSchema):
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
-def generate_shot_image(args: GenerateShotImageInput, ctx: ExecutionContext) -> dict[str, object]:
+def generate_shot_image(
+    args: GenerateShotImageInput, ctx: ExecutionContext, *, hit: tuple[bytes, ImageMetadata] | None = None,
+) -> dict[str, object]:
     client = ctx.image_client
-    if client is None:
-        raise ImageToolError(code="config_missing")
     seed = args.shot
     relative_path = f"images/shot_{args.shot:02d}.png"
     path = ctx.path(relative_path)
@@ -74,14 +77,16 @@ def generate_shot_image(args: GenerateShotImageInput, ctx: ExecutionContext) -> 
     record = {"shot": args.shot, "prompt": args.prompt}
 
     try:
-        if ctx.media_cache is None:
-            result = client.generate(args.prompt, seed=seed)
-            content, metadata, cached = result.content, result.metadata, False
+        if hit is None:
+            if client is None:
+                raise ImageToolError(code="config_missing")
+            prompt = run_redactor()(args.prompt)
+            result = client.generate(prompt, seed=seed)
+            if ctx.media_cache is not None:
+                ctx.media_cache.store("image", image_payload(prompt, seed=seed), CacheEntry[ImageMetadata], result)
+            content, metadata = result.content, result.metadata
         else:
-            content, metadata, cached = ctx.media_cache.get_or_generate(
-                "image", image_payload(args.prompt, seed=seed), CacheEntry[ImageMetadata],
-                lambda: client.generate(args.prompt, seed=seed),
-            )
+            content, metadata = hit
     except ImageToolError as exc:
         metadata = exc.metadata or ImageMetadata(model=IMAGE_MODEL, seed=seed, trace_id=exc.trace_id)
         record.update(
@@ -93,6 +98,7 @@ def generate_shot_image(args: GenerateShotImageInput, ctx: ExecutionContext) -> 
 
     render_manifest.unlink(missing_ok=True)
     write_atomic(path, content)
+    cached = hit is not None
     record.update(status="cached" if cached else "success", path=relative_path, **asdict(metadata))
     if cached:
         record["cost"] = 0.0
@@ -100,10 +106,10 @@ def generate_shot_image(args: GenerateShotImageInput, ctx: ExecutionContext) -> 
     return {"path": relative_path, "cost": record["cost"], "currency": metadata.currency, "cached": cached}
 
 
-def synthesize_shot_voice(args: SynthesizeShotVoiceInput, ctx: ExecutionContext) -> dict[str, object]:
+def synthesize_shot_voice(
+    args: SynthesizeShotVoiceInput, ctx: ExecutionContext, *, hit: tuple[bytes, VoiceMetadata] | None = None,
+) -> dict[str, object]:
     client = ctx.voice_client
-    if client is None:
-        raise TTSToolError(code="config_missing")
     shot = ctx.storyboard.shots[args.shot - 1]
     relative_path = f"audio/shot_{args.shot:02d}.mp3"
     path = ctx.path(relative_path)
@@ -114,14 +120,16 @@ def synthesize_shot_voice(args: SynthesizeShotVoiceInput, ctx: ExecutionContext)
         "shot": args.shot, "narration": args.text, "voice_id": VOICE_ID, "storyboard_seconds": shot.seconds,
     }
     try:
-        if ctx.media_cache is None:
-            result = client.synthesize(args.text, voice_id=VOICE_ID)
-            content, metadata, cached = result.content, result.metadata, False
+        if hit is None:
+            if client is None:
+                raise TTSToolError(code="config_missing")
+            text = run_redactor()(args.text)
+            result = client.synthesize(text, voice_id=VOICE_ID)
+            if ctx.media_cache is not None:
+                ctx.media_cache.store("voice", voice_payload(text, voice_id=VOICE_ID), CacheEntry[VoiceMetadata], result)
+            content, metadata = result.content, result.metadata
         else:
-            content, metadata, cached = ctx.media_cache.get_or_generate(
-                "voice", voice_payload(args.text, voice_id=VOICE_ID), CacheEntry[VoiceMetadata],
-                lambda: client.synthesize(args.text, voice_id=VOICE_ID),
-            )
+            content, metadata = hit
     except TTSToolError as exc:
         record.update(
             status="failed", path=None, actual_seconds=None, delta_seconds=None,
@@ -135,6 +143,7 @@ def synthesize_shot_voice(args: SynthesizeShotVoiceInput, ctx: ExecutionContext)
     length_ms = metadata.audio_length_ms
     render_manifest.unlink(missing_ok=True)
     write_atomic(path, content)
+    cached = hit is not None
     record.update(
         status="cached" if cached else "success", path=relative_path, actual_seconds=length_ms / 1000,
         delta_seconds=(length_ms - shot.seconds * 1000) / 1000,
@@ -160,6 +169,24 @@ def render_video(args: RenderVideoInput, ctx: ExecutionContext) -> dict[str, obj
     }
 
 
+def _cached_image(args: GenerateShotImageInput, ctx: ExecutionContext):
+    if ctx.media_cache is not None:
+        prompt = run_redactor()(args.prompt)
+        hit = ctx.media_cache.lookup("image", image_payload(prompt, seed=args.shot), CacheEntry[ImageMetadata])
+        if hit is not None:
+            return partial(generate_shot_image, args, ctx, hit=hit)
+    return None
+
+
+def _cached_voice(args: SynthesizeShotVoiceInput, ctx: ExecutionContext):
+    if ctx.media_cache is not None:
+        text = run_redactor()(args.text)
+        hit = ctx.media_cache.lookup("voice", voice_payload(text, voice_id=VOICE_ID), CacheEntry[VoiceMetadata])
+        if hit is not None:
+            return partial(synthesize_shot_voice, args, ctx, hit=hit)
+    return None
+
+
 GENERATE_SHOT_IMAGE = ToolDefinition(
     version=1,
     name="generate_shot_image",
@@ -167,6 +194,8 @@ GENERATE_SHOT_IMAGE = ToolDefinition(
     input_model=GenerateShotImageInput,
     output_model=GenerateShotImageOutput,
     handler=generate_shot_image,
+    risk="paid",
+    cached_handler=_cached_image,
 )
 SYNTHESIZE_SHOT_VOICE = ToolDefinition(
     version=1,
@@ -175,6 +204,8 @@ SYNTHESIZE_SHOT_VOICE = ToolDefinition(
     input_model=SynthesizeShotVoiceInput,
     output_model=SynthesizeShotVoiceOutput,
     handler=synthesize_shot_voice,
+    risk="paid",
+    cached_handler=_cached_voice,
 )
 RENDER_VIDEO = ToolDefinition(
     version=1,
@@ -183,14 +214,19 @@ RENDER_VIDEO = ToolDefinition(
     input_model=RenderVideoInput,
     output_model=RenderVideoOutput,
     handler=render_video,
+    risk="local_write",
 )
 
 MEDIA_TOOLS = {tool.name: tool for tool in (GENERATE_SHOT_IMAGE, SYNTHESIZE_SHOT_VOICE, RENDER_VIDEO)}
 
 
-def start_media_run(run_dir: Path) -> tuple[ToolRuntime, ToolSnapshot]:
+def start_media_run(
+    run_dir: Path, *, paid_call_limit: int | None = None, approved_by: str | None = None,
+) -> tuple[ToolRuntime, ToolSnapshot]:
     registry = ToolRegistry()
     for tool in MEDIA_TOOLS.values():
         registry.register(tool)
     routes = {name: tool.version for name, tool in MEDIA_TOOLS.items()}
-    return ToolRuntime(), registry.snapshot(routes, run_dir=run_dir)
+    if paid_call_limit is not None and approved_by is None:
+        approved_by = getuser()
+    return ToolRuntime(paid_call_limit=paid_call_limit, approved_by=approved_by), registry.snapshot(routes, run_dir=run_dir)

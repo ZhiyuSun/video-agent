@@ -39,11 +39,12 @@ class ShotInput(ToolSchema):
 
 
 ToolErrorCode = Literal[
-    "TOOL_NOT_FOUND", "TOOL_DISABLED", "INVALID_ARGUMENT", "INVALID_OUTPUT", "CONFIG_MISSING",
+    "TOOL_NOT_FOUND", "TOOL_DISABLED", "APPROVAL_REQUIRED", "INVALID_ARGUMENT", "INVALID_OUTPUT", "CONFIG_MISSING",
     "CONFIG_INVALID", "AUTHENTICATION", "INSUFFICIENT_BALANCE", "RATE_LIMITED",
     "CONTENT_SENSITIVE", "NO_IMAGE", "INVALID_CHARACTERS", "UPSTREAM_ERROR",
     "INVALID_RESPONSE", "TIMEOUT", "NETWORK", "DOWNLOAD_FAILED", "INVALID_RUN_PATH", "RENDER_FAILED",
 ]
+ToolRisk = Literal["read", "local_write", "paid"]
 
 
 class ArgumentIssue(ToolSchema):
@@ -92,6 +93,8 @@ class ToolDefinition(Generic[Input, Output]):
     input_model: type[Input]
     output_model: type[Output]
     handler: Callable[[Input, ExecutionContext], Output | dict[str, object]]
+    risk: ToolRisk
+    cached_handler: Callable[[Input, ExecutionContext], Callable[[], Output | dict[str, object]] | None] | None = None
     error_model: ClassVar[type[ToolError]] = ToolError
 
     def to_model_tool(self) -> dict:

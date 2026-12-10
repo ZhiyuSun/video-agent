@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from runtime.redaction import redact_text_values, run_redactor
+
 
 def write_atomic(path: Path, content: bytes) -> None:
     with NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
@@ -26,5 +28,10 @@ def read_shot_manifest(path: Path) -> list[dict]:
 def write_shot_record(path: Path, record: dict, *, shot_count: int) -> None:
     records = {item["shot"]: item for item in read_shot_manifest(path) if 1 <= item["shot"] <= shot_count}
     records[record["shot"]] = record
-    content = json.dumps({"shots": [records[shot] for shot in sorted(records)]}, ensure_ascii=False, indent=2) + "\n"
+    write_run_record(path, {"shots": [records[shot] for shot in sorted(records)]})
+
+
+def write_run_record(path: Path, record: dict) -> None:
+    safe = redact_text_values(record, run_redactor())
+    content = json.dumps(safe, ensure_ascii=False, indent=2) + "\n"
     write_atomic(path, content.encode("utf-8"))

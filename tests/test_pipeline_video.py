@@ -282,10 +282,11 @@ class VideoCommandTests(TestCase):
             patch("pipeline.video.MiniMaxImageTool.from_env", return_value=image_client),
             patch("pipeline.video.MiniMaxTTSTool.from_env", return_value=voice_client),
             patch("toolkit.media.render_run", render_run),
+            patch("toolkit.media.getuser", return_value="test-operator"),
             patch("sys.stdout", new_callable=StringIO),
         ):
             self.assertEqual(video.main([str(run_dir)]), 0)
-            self.assertEqual(video.main([str(run_dir), "--no-cache"]), 0)
+            self.assertEqual(video.main([str(run_dir), "--no-cache", "--paid-call-limit", "4"]), 0)
             self.assertEqual((run_dir / "images/shot_01.png").read_bytes(), b"fresh png")
             self.assertEqual((run_dir / "audio/shot_01.mp3").read_bytes(), b"fresh mp3")
             self.assertEqual(video.main([str(run_dir)]), 0)
@@ -295,6 +296,10 @@ class VideoCommandTests(TestCase):
         self.assertEqual(image_client.generate.call_count, 2)
         self.assertEqual(voice_client.synthesize.call_count, 2)
         self.assertEqual(render_run.call_count, 3)
+        rows = map(json.loads, (run_dir / "tool_calls.jsonl").read_text().splitlines())
+        overrides = [row for row in rows if row.get("paid_slot_reserved") and row["limit_source"] == "operator_override"]
+        self.assertEqual([row["paid_calls_used"] for row in overrides], [2, 3])
+        self.assertTrue(all(row["approved_by"] == "test-operator" for row in overrides))
 
     def test_stages_run_in_order_and_stop_at_first_failure(self):
         for failing_stage in ("generate_shot_image", "synthesize_shot_voice", "render_video", None):
@@ -343,7 +348,10 @@ class VideoCommandTests(TestCase):
                     json.loads(line)
                     for line in (run_dir / "tool_calls.jsonl").read_text(encoding="utf-8").splitlines()
                 ]
-                self.assertEqual([record["name"] for record in records], expected)
+                self.assertEqual(
+                    [(record["name"], record["type"]) for record in records],
+                    [(name, kind) for name in expected for kind in ("decision", "execution")],
+                )
                 tools = json.loads((run_dir / "tools.json").read_text(encoding="utf-8"))["tools"]
                 self.assertEqual({(tool["name"], tool["version"]) for tool in tools}, {
                     ("generate_shot_image", 1), ("synthesize_shot_voice", 1), ("render_video", 1),

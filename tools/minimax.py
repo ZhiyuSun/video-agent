@@ -49,8 +49,12 @@ class MiniMaxError(Exception):
 
     @property
     def retryable(self) -> bool:
-        # 只有明确拒绝生成的业务限流才允许重发，结果未知时可能已计费。
-        return self.code == "rate_limited" and self.provider_code in self.retryable_provider_codes
+        return is_explicit_rate_limit(self)
+
+
+def is_explicit_rate_limit(error: MiniMaxError) -> bool:
+    # 只有明确拒绝生成的业务限流才允许重发，结果未知时可能已计费。
+    return error.code == "rate_limited" and error.provider_code in type(error).retryable_provider_codes
 
 
 def json_object(value: object) -> dict:
@@ -120,7 +124,7 @@ class MiniMaxClient:
             try:
                 return self._request(path, payload)
             except MiniMaxError as exc:
-                if not exc.retryable:
+                if not is_explicit_rate_limit(exc):
                     raise
                 self._wait(delay)
         return self._request(path, payload)
