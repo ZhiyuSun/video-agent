@@ -13,7 +13,9 @@ from PIL import Image, ImageFont
 
 from pipeline import render, video
 from pipeline.artifacts import read_storyboard
-from tools.definition import ExecutionContext, call_tool
+from toolkit.definition import ExecutionContext
+from toolkit.media import start_media_run
+from toolkit.runtime import ToolRuntime
 from tools.ffmpeg import FPS, FFmpeg, FFmpegError, find_cjk_font
 from tools.image import GeneratedImage, ImageMetadata, ImageToolError
 from tools.tts import GeneratedSpeech, TTSToolError, VoiceMetadata
@@ -169,15 +171,12 @@ class VideoCommandTests(TestCase):
                 })
                 if failing_stage == "render_video":
                     render_run.side_effect = FFmpegError("无音频")
-                calls = Mock(wraps=call_tool)
                 with (
                     patch("pipeline.video.FFmpeg.check_requirements"),
                     patch("pipeline.video.MiniMaxImageTool.from_env", return_value=image_client),
                     patch("pipeline.video.MiniMaxTTSTool.from_env", return_value=voice_client),
-                    patch("pipeline.images.call_tool", calls),
-                    patch("pipeline.voice.call_tool", calls),
-                    patch("pipeline.render.call_tool", calls),
-                    patch("tools.media.render_run", render_run),
+                    patch.object(ToolRuntime, "invoke", autospec=True, side_effect=ToolRuntime.invoke) as calls,
+                    patch("toolkit.media.render_run", render_run),
                     patch("sys.stdout", new_callable=StringIO),
                     patch("sys.stderr", new_callable=StringIO),
                 ):
@@ -187,9 +186,21 @@ class VideoCommandTests(TestCase):
                 if failing_stage:
                     expected = expected[: expected.index(failing_stage) + 1]
                     self.assertFalse(marker.exists())
-                self.assertEqual([call.args[1].name for call in calls.call_args_list], expected)
-                ctx = calls.call_args_list[0].args[2]
-                self.assertTrue(all(call.args[2] is ctx for call in calls.call_args_list))
+                self.assertEqual([call.args[2].name for call in calls.call_args_list], expected)
+                runtime, snapshot, _, ctx = calls.call_args_list[0].args
+                for call in calls.call_args_list:
+                    self.assertIs(call.args[0], runtime)
+                    self.assertIs(call.args[1], snapshot)
+                    self.assertIs(call.args[3], ctx)
+                records = [
+                    json.loads(line)
+                    for line in (run_dir / "tool_calls.jsonl").read_text(encoding="utf-8").splitlines()
+                ]
+                self.assertEqual([record["name"] for record in records], expected)
+                tools = json.loads((run_dir / "tools.json").read_text(encoding="utf-8"))["tools"]
+                self.assertEqual({(tool["name"], tool["version"]) for tool in tools}, {
+                    ("generate_shot_image", 1), ("synthesize_shot_voice", 1), ("render_video", 1),
+                })
                 self.assertEqual(status, int(failing_stage is not None))
 
 
@@ -217,8 +228,9 @@ class FFmpegIntegrationTests(TestCase):
 
             renderer = FFmpeg(run_dir, font_path=font)
             ctx = ExecutionContext(run_id=run_dir.name, run_dir=run_dir, storyboard=storyboard, renderer=renderer)
+            runtime, snapshot = start_media_run(run_dir)
             if font:
-                reply = render.call_render_video(ctx)
+                reply = render.call_render_video(ctx, runtime=runtime, snapshot=snapshot)
             else:
                 # 没装 CJK 字体的环境仍用内置英文字体跑完整的真实 FFmpeg 路径。
                 default_font = ImageFont.load_default()
@@ -226,7 +238,7 @@ class FFmpegIntegrationTests(TestCase):
                     patch.object(renderer, "_subtitle_font", return_value=Path("Pillow embedded font")),
                     patch("tools.ffmpeg.ImageFont.truetype", return_value=default_font),
                 ):
-                    reply = render.call_render_video(ctx)
+                    reply = render.call_render_video(ctx, runtime=runtime, snapshot=snapshot)
 
             self.assertFalse(reply["is_error"], reply["content"])
             final = run_dir / "final.mp4"

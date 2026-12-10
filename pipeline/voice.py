@@ -8,19 +8,22 @@ from pathlib import Path
 import httpx
 
 from pipeline.artifacts import read_storyboard
-from tools.definition import ExecutionContext, ToolCall, call_tool
+from toolkit.definition import ExecutionContext, ToolCall
+from toolkit.media import VOICE_ID, start_media_run
+from toolkit.registry import ToolSnapshot, ToolSnapshotError
+from toolkit.runtime import ToolRuntime
+from tools.ffmpeg import RunPathError
 from tools.tts import TTSToolError, MiniMaxTTSTool
-from tools.media import MEDIA_TOOLS, VOICE_ID
 
 
-def generate_run_voice(ctx: ExecutionContext) -> bool:
+def generate_run_voice(ctx: ExecutionContext, *, runtime: ToolRuntime, snapshot: ToolSnapshot) -> bool:
     all_succeeded = True
     for shot in ctx.storyboard.shots:
         call = ToolCall(
             f"voice-{shot.shot}", "synthesize_shot_voice",
             json.dumps({"shot": shot.shot, "text": shot.narration}, ensure_ascii=False),
         )
-        if call_tool(MEDIA_TOOLS, call, ctx)["is_error"]:
+        if runtime.invoke(snapshot, call, ctx)["is_error"]:
             all_succeeded = False
     return all_succeeded
 
@@ -35,6 +38,12 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as exc:
         parser.error(f"无法读取分镜（{type(exc).__name__}）")
 
+    try:
+        runtime, snapshot = start_media_run(args.run_dir)
+    except (OSError, RunPathError, ToolSnapshotError) as exc:
+        print(f"配音失败：{exc}", file=sys.stderr)
+        return 1
+
     with httpx.Client(timeout=httpx.Timeout(90.0, connect=10.0)) as client:
         try:
             tool = MiniMaxTTSTool.from_env(client=client)
@@ -44,7 +53,11 @@ def main(argv: list[str] | None = None) -> int:
         ctx = ExecutionContext(
             run_id=args.run_dir.resolve().name, run_dir=args.run_dir, storyboard=storyboard, voice_client=tool,
         )
-        succeeded = generate_run_voice(ctx)
+        try:
+            succeeded = generate_run_voice(ctx, runtime=runtime, snapshot=snapshot)
+        except (OSError, RunPathError) as exc:
+            print(f"配音失败：{exc}", file=sys.stderr)
+            return 1
 
     print(f"{'配音完成' if succeeded else '部分或全部镜头配音失败'}，记录见 {args.run_dir / 'voice.json'}")
     return 0 if succeeded else 1

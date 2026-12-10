@@ -6,7 +6,7 @@ from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from pipeline.artifacts import read_shot_manifest, write_atomic
+from toolkit.artifacts import read_shot_manifest, write_atomic
 from schemas import Storyboard
 from tools.ffmpeg import FFmpeg, FFmpegError
 
