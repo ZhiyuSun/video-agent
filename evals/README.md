@@ -17,7 +17,7 @@ python -m evals.run_eval --repeat 3 --thinking disabled
 - `success` 且填充率达标计为通过。首轮通过还要求修复轮数为 0。
 - 首轮过校验（`first_round_validated`）只要求首次分镜通过业务校验，填充率单独评分。
 - `repair_exhausted` 或填充率未达标计为不通过。
-- `model_call_failed` 单独计为执行失败，从通过率、首轮通过率、首轮过校验率及平均修复轮数的分母中排除。没有可评分试验时，平均修复轮数显示为 `—`，在 JSON 中保存为 `null`。
+- `model_call_failed` 或整次生成预算耗尽（`timeout`）单独计为执行失败，从通过率、首轮通过率、首轮过校验率及平均修复轮数的分母中排除。没有可评分试验时，平均修复轮数显示为 `—`，在 JSON 中保存为 `null`。
 
 终端每题打印一行汇总。修复轮数是首次调用后的 Agent 调用次数，传输重试次数见每次试验的 `run.json`。评测正常跑完即退出 0。
 
