@@ -15,11 +15,12 @@ from toolkit.composition import render_run
 from toolkit.definition import ExecutionContext, ShotInput, ToolDefinition, ToolSchema
 from toolkit.registry import ToolRegistry, ToolSnapshot
 from toolkit.runtime import ToolRuntime
+from toolkit.voice_tasks import VoiceTasks
 from tools.image import MODEL as IMAGE_MODEL
 from tools.image import ImageMetadata, ImageToolError, image_payload
 from tools.minimax import Currency
 from tools.tts import MODEL as VOICE_MODEL
-from tools.tts import TTSToolError, VoiceMetadata, voice_payload
+from tools.tts import GeneratedSpeech, TTSToolError, VoiceMetadata, VoiceTaskError, async_voice_payload, voice_payload
 
 VOICE_ID = "Chinese (Mandarin)_Lyrical_Voice"
 
@@ -110,15 +111,12 @@ def synthesize_shot_voice(
     args: SynthesizeShotVoiceInput, ctx: ExecutionContext, *, hit: tuple[bytes, VoiceMetadata] | None = None,
 ) -> dict[str, object]:
     client = ctx.voice_client
-    shot = ctx.storyboard.shots[args.shot - 1]
-    relative_path = f"audio/shot_{args.shot:02d}.mp3"
-    path = ctx.path(relative_path)
     manifest = ctx.path("voice.json")
-    render_manifest = ctx.path("render.json")
-    path.parent.mkdir(exist_ok=True)
-    record = {
-        "shot": args.shot, "narration": args.text, "voice_id": VOICE_ID, "storyboard_seconds": shot.seconds,
-    }
+    ctx.path(f"audio/shot_{args.shot:02d}.mp3").parent.mkdir(exist_ok=True)
+    ctx.path("render.json")
+    if ctx.async_voice and hit is None:
+        tasks = _voice_tasks(args, ctx)
+        return tasks.submit(partial(_publish_async_voice, args, ctx, tasks))
     try:
         if hit is None:
             if client is None:
@@ -131,6 +129,7 @@ def synthesize_shot_voice(
         else:
             content, metadata = hit
     except TTSToolError as exc:
+        record = _voice_record(args, ctx)
         record.update(
             status="failed", path=None, actual_seconds=None, delta_seconds=None,
             model=VOICE_MODEL, trace_id=exc.trace_id, audio_length_ms=None,
@@ -140,13 +139,31 @@ def synthesize_shot_voice(
         write_shot_record(manifest, record, shot_count=len(ctx.storyboard.shots))
         raise
 
+    return _save_voice(args, ctx, content, metadata, cached=hit is not None)
+
+
+def _voice_record(args: SynthesizeShotVoiceInput, ctx: ExecutionContext) -> dict:
+    return {
+        "shot": args.shot, "narration": args.text, "voice_id": VOICE_ID,
+        "storyboard_seconds": ctx.storyboard.shots[args.shot - 1].seconds,
+    }
+
+
+def _save_voice(
+    args: SynthesizeShotVoiceInput, ctx: ExecutionContext, content: bytes, metadata: VoiceMetadata,
+    *, cached: bool = False,
+) -> dict[str, object]:
+    relative_path = f"audio/shot_{args.shot:02d}.mp3"
+    path = ctx.path(relative_path)
+    manifest = ctx.path("voice.json")
+    record = _voice_record(args, ctx)
+    path.parent.mkdir(exist_ok=True)
     length_ms = metadata.audio_length_ms
-    render_manifest.unlink(missing_ok=True)
+    ctx.path("render.json").unlink(missing_ok=True)
     write_atomic(path, content)
-    cached = hit is not None
     record.update(
         status="cached" if cached else "success", path=relative_path, actual_seconds=length_ms / 1000,
-        delta_seconds=(length_ms - shot.seconds * 1000) / 1000,
+        delta_seconds=(length_ms - record["storyboard_seconds"] * 1000) / 1000,
         **asdict(metadata),
     )
     if cached:
@@ -156,6 +173,30 @@ def synthesize_shot_voice(
         "path": relative_path, "duration_seconds": length_ms / 1000,
         "cost": record["cost"], "currency": metadata.currency, "cached": cached,
     }
+
+
+def _voice_tasks(args: SynthesizeShotVoiceInput, ctx: ExecutionContext) -> VoiceTasks:
+    return VoiceTasks(ctx, shot=args.shot, text=run_redactor()(args.text), voice_id=VOICE_ID)
+
+
+def _publish_async_voice(
+    args: SynthesizeShotVoiceInput, ctx: ExecutionContext, tasks: VoiceTasks, result: GeneratedSpeech,
+) -> dict[str, object]:
+    output = _save_voice(args, ctx, result.content, result.metadata)
+    if ctx.media_cache is not None:
+        ctx.media_cache.store("voice", tasks.payload, CacheEntry[VoiceMetadata], result)
+    return output
+
+
+def _resume_voice(args: SynthesizeShotVoiceInput, ctx: ExecutionContext):
+    if ctx.async_voice:
+        tasks = _voice_tasks(args, ctx)
+        return tasks.prepare(partial(_publish_async_voice, args, ctx, tasks))
+    if ctx.path("voice_tasks.json").exists():
+        def require_async():
+            raise VoiceTaskError(code="voice_task_mismatch")
+        return require_async
+    return None
 
 
 def render_video(args: RenderVideoInput, ctx: ExecutionContext) -> dict[str, object]:
@@ -181,7 +222,12 @@ def _cached_image(args: GenerateShotImageInput, ctx: ExecutionContext):
 def _cached_voice(args: SynthesizeShotVoiceInput, ctx: ExecutionContext):
     if ctx.media_cache is not None:
         text = run_redactor()(args.text)
-        hit = ctx.media_cache.lookup("voice", voice_payload(text, voice_id=VOICE_ID), CacheEntry[VoiceMetadata])
+        if ctx.async_voice and ctx.path("voice_tasks.json").exists():
+            tasks = _voice_tasks(args, ctx)
+            if tasks.attempts and tasks.attempts[-1].status != "succeeded":
+                return None
+        payload = async_voice_payload if ctx.async_voice else voice_payload
+        hit = ctx.media_cache.lookup("voice", payload(text, voice_id=VOICE_ID), CacheEntry[VoiceMetadata])
         if hit is not None:
             return partial(synthesize_shot_voice, args, ctx, hit=hit)
     return None
@@ -206,6 +252,7 @@ SYNTHESIZE_SHOT_VOICE = ToolDefinition(
     handler=synthesize_shot_voice,
     risk="paid",
     cached_handler=_cached_voice,
+    resume_handler=_resume_voice,
 )
 RENDER_VIDEO = ToolDefinition(
     version=1,

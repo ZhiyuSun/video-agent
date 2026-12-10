@@ -52,7 +52,7 @@ class PipelineVoiceTests(TestCase):
             patch("pipeline.voice.MiniMaxTTSTool.from_env", return_value=tool),
             patch("sys.stdout", new_callable=StringIO),
         ):
-            exit_code = main([str(self.run_dir), "--no-cache", "--paid-call-limit", "10"])
+            exit_code = main([str(self.run_dir), "--sync-voice", "--no-cache", "--paid-call-limit", "10"])
         manifest = json.loads((self.run_dir / "voice.json").read_text(encoding="utf-8"))
         return exit_code, manifest["shots"][0]
 

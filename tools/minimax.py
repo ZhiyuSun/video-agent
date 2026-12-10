@@ -130,18 +130,22 @@ class MiniMaxClient:
         return self._request(path, payload)
 
     def _request(self, path: str, payload: dict) -> dict:
+        return self._check_response(self._send("POST", path, json=payload))
+
+    def _send(self, method: str, path: str, **kwargs) -> httpx.Response:
         try:
-            response = self._client.post(
-                self._base_url + path,
-                json=payload,
+            return self._client.request(
+                method, self._base_url + path,
                 headers={"Authorization": f"Bearer {self._api_key}"},
                 follow_redirects=False,
+                **kwargs,
             )
         except httpx.TimeoutException:
             raise self.error_type(code="timeout") from None
         except httpx.RequestError:
             raise self.error_type(code="network") from None
 
+    def _check_response(self, response: httpx.Response) -> dict:
         try:
             body = json_object(response.json())
         except ValueError:

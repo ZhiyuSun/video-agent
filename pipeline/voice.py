@@ -25,9 +25,25 @@ def generate_run_voice(ctx: ExecutionContext, *, runtime: ToolRuntime, snapshot:
             f"voice-{shot.shot}", "synthesize_shot_voice",
             json.dumps({"shot": shot.shot, "text": shot.narration}, ensure_ascii=False),
         )
-        if runtime.invoke(snapshot, call, ctx)["is_error"]:
+        reply = runtime.invoke(snapshot, call, ctx)
+        if reply["is_error"] and json.loads(reply["content"])["error"]["code"] == "VOICE_TASK_EXPIRED":
+            # 查实过期才重提，仍走付费闸门。每镜本次最多自动补交一次。
+            reply = runtime.invoke(snapshot, call, ctx)
+        if reply["is_error"]:
+            error = json.loads(reply["content"])["error"]
+            print(f"第 {shot.shot} 镜配音失败（{error['code']}）", file=sys.stderr)
             all_succeeded = False
     return all_succeeded
+
+
+def add_voice_options(parser: argparse.ArgumentParser) -> None:
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--sync-voice", action="store_true", help="在没有异步任务台账的运行中使用同步配音")
+    mode.add_argument("--resubmit-unknown", action="store_true", help="明确允许为结果未知的任务重新付费提交")
+
+
+def print_voice_progress(message: str) -> None:
+    print(message, flush=True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -35,6 +51,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("run_dir", type=Path, help="包含 storyboard.json 的运行目录")
     parser.add_argument("--no-cache", action="store_true", help="重新配音，不读写缓存")
     add_paid_call_limit(parser)
+    add_voice_options(parser)
     args = parser.parse_args(argv)
 
     try:
@@ -57,14 +74,20 @@ def main(argv: list[str] | None = None) -> int:
         ctx = ExecutionContext(
             run_id=args.run_dir.resolve().name, run_dir=args.run_dir, storyboard=storyboard, voice_client=tool,
             media_cache=None if args.no_cache else MediaCache(),
+            async_voice=not args.sync_voice, resubmit_unknown=args.resubmit_unknown,
+            voice_progress=print_voice_progress,
         )
         try:
             succeeded = generate_run_voice(ctx, runtime=runtime, snapshot=snapshot)
         except (OSError, RunPathError) as exc:
             print(f"配音失败：{exc}", file=sys.stderr)
             return 1
+        except KeyboardInterrupt:
+            print("配音已中断，重开同一命令可恢复查询。", file=sys.stderr)
+            return 130
 
-    print(f"{'配音完成' if succeeded else '部分或全部镜头配音失败'}，记录见 {args.run_dir / 'voice.json'}")
+    record = "voice.json" if succeeded or args.sync_voice else "voice_tasks.json"
+    print(f"{'配音完成' if succeeded else '部分或全部镜头配音失败'}，记录见 {args.run_dir / record}")
     return 0 if succeeded else 1
 
 
