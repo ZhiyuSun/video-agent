@@ -139,16 +139,52 @@ class PipelineRenderTests(TestCase):
         self.assertEqual(marker["sha256"], hashlib.sha256(final.read_bytes()).hexdigest())
 
     def test_rerender_uses_narration_from_saved_voice(self):
-        (self.run_dir / "voice.json").write_text(
-            json.dumps({"shots": [{"shot": 1, "status": "success", "narration": "换一句旁白。"}]}),
-            encoding="utf-8",
-        )
-        with patch.object(self.renderer, "_subtitle_font"), patch("tools.ffmpeg._subtitle_png") as subtitle:
-            render.render_run(self.storyboard, renderer=self.renderer)
-        self.assertEqual(subtitle.call_args.args[0], "换一句旁白。")
+        for status in ("success", "cached"):
+            with self.subTest(status=status):
+                (self.run_dir / "voice.json").write_text(
+                    json.dumps({"shots": [{"shot": 1, "status": status, "narration": "换一句旁白。"}]}),
+                    encoding="utf-8",
+                )
+                with patch.object(self.renderer, "_subtitle_font"), patch("tools.ffmpeg._subtitle_png") as subtitle:
+                    render.render_run(self.storyboard, renderer=self.renderer)
+                self.assertEqual(subtitle.call_args.args[0], "换一句旁白。")
 
 
 class VideoCommandTests(TestCase):
+    def test_no_cache_regenerates_without_replacing_existing_cached_media(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        run_dir = root / "run"
+        run_dir.mkdir()
+        _storyboard(run_dir)
+        image_client = Mock()
+        first_image = GeneratedImage(b"original png", ImageMetadata("image-01", 1, "image-id", 0.025, "CNY"))
+        image_client.generate.side_effect = [first_image, GeneratedImage(b"fresh png", first_image.metadata)]
+        voice_client = Mock()
+        first_voice = GeneratedSpeech(b"original mp3", VoiceMetadata("tts", "voice-id", 1900, 3, 0.0006, "CNY"))
+        voice_client.synthesize.side_effect = [first_voice, GeneratedSpeech(b"fresh mp3", first_voice.metadata)]
+        render_run = Mock(return_value={
+            "actual_duration_seconds": 2.0, "path": "final.mp4", "sha256": "a" * 64,
+        })
+        with (
+            patch("toolkit.cache.CACHE_ROOT", root / "cache"),
+            patch("pipeline.video.FFmpeg.check_requirements"),
+            patch("pipeline.video.MiniMaxImageTool.from_env", return_value=image_client),
+            patch("pipeline.video.MiniMaxTTSTool.from_env", return_value=voice_client),
+            patch("toolkit.media.render_run", render_run),
+            patch("sys.stdout", new_callable=StringIO),
+        ):
+            self.assertEqual(video.main([str(run_dir)]), 0)
+            self.assertEqual(video.main([str(run_dir), "--no-cache"]), 0)
+            self.assertEqual((run_dir / "images/shot_01.png").read_bytes(), b"fresh png")
+            self.assertEqual((run_dir / "audio/shot_01.mp3").read_bytes(), b"fresh mp3")
+            self.assertEqual(video.main([str(run_dir)]), 0)
+
+        self.assertEqual((run_dir / "images/shot_01.png").read_bytes(), first_image.content)
+        self.assertEqual((run_dir / "audio/shot_01.mp3").read_bytes(), first_voice.content)
+        self.assertEqual(image_client.generate.call_count, 2)
+        self.assertEqual(voice_client.synthesize.call_count, 2)
+        self.assertEqual(render_run.call_count, 3)
+
     def test_stages_run_in_order_and_stop_at_first_failure(self):
         for failing_stage in ("generate_shot_image", "synthesize_shot_voice", "render_video", None):
             with self.subTest(failing_stage=failing_stage), TemporaryDirectory() as directory:
@@ -180,7 +216,7 @@ class VideoCommandTests(TestCase):
                     patch("sys.stdout", new_callable=StringIO),
                     patch("sys.stderr", new_callable=StringIO),
                 ):
-                    status = video.main([directory])
+                    status = video.main([directory, "--no-cache"])
 
                 expected = ["generate_shot_image", "synthesize_shot_voice", "render_video"]
                 if failing_stage:

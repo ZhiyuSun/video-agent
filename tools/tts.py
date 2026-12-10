@@ -19,6 +19,17 @@ _PROVIDER_CODES = {
 }
 
 
+def voice_payload(text: str, *, voice_id: str) -> dict:
+    return {
+        "model": MODEL,
+        "text": text,
+        "stream": False,
+        "output_format": "hex",
+        "voice_setting": {"voice_id": voice_id},
+        "audio_setting": {"format": "mp3"},
+    }
+
+
 @dataclass(frozen=True)
 class VoiceMetadata:
     model: str
@@ -51,14 +62,7 @@ class MiniMaxTTSTool(MiniMaxClient):
 
         body = self._request_with_retry(
             "/v1/t2a_v2",
-            {
-                "model": MODEL,
-                "text": text,
-                "stream": False,
-                "output_format": "hex",
-                "voice_setting": {"voice_id": voice_id},
-                "audio_setting": {"format": "mp3"},
-            },
+            voice_payload(text, voice_id=voice_id),
             delays=_RATE_LIMIT_DELAYS,
         )
         trace_id = response_id(body, self.trace_field)

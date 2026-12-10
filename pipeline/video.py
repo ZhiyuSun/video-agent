@@ -11,6 +11,7 @@ from pipeline.artifacts import read_storyboard
 from pipeline.images import generate_run_images
 from pipeline.render import call_render_video
 from pipeline.voice import generate_run_voice
+from toolkit.cache import MediaCache
 from toolkit.definition import ExecutionContext
 from toolkit.media import start_media_run
 from toolkit.registry import ToolSnapshotError
@@ -24,6 +25,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dir", type=Path, help="包含 storyboard.json 的运行目录")
     parser.add_argument("--font", type=Path, help="用于烧录字幕的 CJK 字体文件")
+    parser.add_argument("--no-cache", action="store_true", help="重新出图和配音，不读写缓存")
     args = parser.parse_args(argv)
 
     try:
@@ -47,6 +49,7 @@ def main(argv: list[str] | None = None) -> int:
             ctx = ExecutionContext(
                 run_id=run_dir.name, run_dir=run_dir, storyboard=storyboard,
                 image_client=image_tool, voice_client=voice_tool, renderer=renderer,
+                media_cache=None if args.no_cache else MediaCache(),
             )
             if not generate_run_images(ctx, runtime=runtime, snapshot=snapshot):
                 print(f"出图失败，记录见 {run_dir / 'images.json'}", file=sys.stderr)

@@ -8,6 +8,7 @@ from pathlib import Path
 import httpx
 
 from pipeline.artifacts import read_storyboard
+from toolkit.cache import MediaCache
 from toolkit.definition import ExecutionContext, ToolCall
 from toolkit.media import VOICE_ID, start_media_run
 from toolkit.registry import ToolSnapshot, ToolSnapshotError
@@ -31,6 +32,7 @@ def generate_run_voice(ctx: ExecutionContext, *, runtime: ToolRuntime, snapshot:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dir", type=Path, help="包含 storyboard.json 的运行目录")
+    parser.add_argument("--no-cache", action="store_true", help="重新配音，不读写缓存")
     args = parser.parse_args(argv)
 
     try:
@@ -52,6 +54,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         ctx = ExecutionContext(
             run_id=args.run_dir.resolve().name, run_dir=args.run_dir, storyboard=storyboard, voice_client=tool,
+            media_cache=None if args.no_cache else MediaCache(),
         )
         try:
             succeeded = generate_run_voice(ctx, runtime=runtime, snapshot=snapshot)
