@@ -137,7 +137,16 @@ python -m pipeline.video runs/<run_id>
 图像放大后用 `zoompan` 做推近，短于画面的配音补静音。旁白用 CJK 字体画成透明 PNG，
 再叠加到画面上。片段保存为 `segments/shot_01.mp4` 等文件，随后拼接成 `final.mp4`。
 `ffprobe` 确认成片同时具有音频流和视频流，且与各镜渲染时长之和相差不超过 0.3 秒后，
-才写入标记成功的 `render.json`，其中记录分镜时长、音频时长、渲染计划、成片时长和 SHA-256。
+会发布 `final.mp4` 并写入 `render.json`，其中记录分镜时长、音频时长、渲染计划、成片时长和 SHA-256。
+
+从首镜探测到成片校验，全程共用 300 秒的合成预算。每次启动 `ffmpeg` 或 `ffprobe` 时取单步上限和剩余时间的较小值。
+macOS 和 Linux 上，每条命令在独立进程组里运行，超时后终止整组并等待回收直接子进程。Windows 沿用直接子进程的超时处理。
+合成超时、命令失败或校验失败时，`render.json` 记录 `status: "failed"`、`error_code`（`timeout`、
+`ffmpeg_failed` 或 `verify_failed`）、`stage`、镜头编号 `shot`（拼接或成片校验时为 `null`）和 `elapsed_seconds`。
+失败后没有 `final.mp4`，已经成功渲染的片段会保留。
+
+工具运行时将本地合成超时标记为 `TIMEOUT`、`retryable: true`，因为重试合成只消耗本地算力。
+出图和配音超时后，上游可能已经生成并扣费，因此仍标为 `retryable: false`。
 
 ### 图片和配音缓存
 

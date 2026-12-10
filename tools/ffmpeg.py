@@ -1,14 +1,17 @@
 """将本地图片、音频和字幕渲染成可拼接的 MP4 片段。"""
 
 import json
+import os
 import re
 import shutil
+import signal
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
+from time import monotonic
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -27,6 +30,10 @@ _CJK_FONT_PATHS = (
 
 class FFmpegError(Exception):
     """合成命令或产物校验失败。"""
+
+
+class FFmpegTimeout(FFmpegError):
+    """子进程或整次合成达到时限。"""
 
 
 class RunPathError(FFmpegError):
@@ -93,17 +100,42 @@ def _subtitle_png(text: str, *, path: Path, font_path: Path) -> None:
         overlay.save(path, format="PNG")
 
 
+def _run_process(argv: list[str], *, timeout: float) -> subprocess.CompletedProcess[str]:
+    if os.name != "posix":
+        # Windows 保留原有的直接子进程超时行为。
+        return subprocess.run(argv, timeout=timeout, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+    with subprocess.Popen(
+        argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, start_new_session=True,
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except BaseException:
+            # 新会话的组 ID 就是子进程 PID。即使组长已退出，组内仍可能有后代。
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            finally:
+                process.wait()
+            raise
+        return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+
+
 class FFmpeg:
     def __init__(
         self,
         run_dir: Path,
         *,
         font_path: Path | None = None,
-        runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+        runner: Callable[..., subprocess.CompletedProcess[str]] = _run_process,
+        clock: Callable[[], float] = monotonic,
     ) -> None:
         self.run_dir = run_dir.resolve(strict=True)
         self._font_path = font_path
         self._runner = runner
+        self.clock = clock
 
     def path_in_run(self, path: Path) -> Path:
         return resolve_run_path(self.run_dir, path)
@@ -123,14 +155,20 @@ class FFmpeg:
             raise FFmpegError("找不到 CJK 字体，请用 --font 指定字体文件")
         return font
 
-    def _run(self, argv: list[str], *, timeout: float) -> str:
+    def time_remaining(self, deadline: float) -> float:
+        remaining = deadline - self.clock()
+        if remaining <= 0:
+            raise FFmpegTimeout("合成总时限已用完")
+        return remaining
+
+    def _run(self, argv: list[str], *, timeout: float, deadline: float | None = None) -> str:
+        if deadline is not None:
+            timeout = min(timeout, self.time_remaining(deadline))
         try:
-            completed = self._runner(
-                argv, timeout=timeout, check=True, capture_output=True, text=True,
-                stdin=subprocess.DEVNULL,
-            )
+            completed = self._runner(argv, timeout=timeout)
+            completed.check_returncode()
         except subprocess.TimeoutExpired as exc:
-            raise FFmpegError(f"{argv[0]} 超时（{timeout:g} 秒）") from exc
+            raise FFmpegTimeout(f"{argv[0]} 超时（{timeout:g} 秒）") from exc
         except subprocess.CalledProcessError as exc:
             detail = (exc.stderr or "").strip()[-1000:]
             raise FFmpegError(f"{argv[0]} 退出码 {exc.returncode}：{detail}") from exc
@@ -138,12 +176,12 @@ class FFmpeg:
             raise FFmpegError(f"无法执行 {argv[0]}：{exc.strerror or exc}") from exc
         return completed.stdout
 
-    def probe(self, path: Path) -> MediaInfo:
+    def probe(self, path: Path, *, deadline: float | None = None) -> MediaInfo:
         source = self.path_in_run(path)
         raw = self._run([
             "ffprobe", "-v", "error", "-protocol_whitelist", "file",
             "-show_entries", "format=duration:stream=codec_type", "-of", "json", "-i", str(source),
-        ], timeout=15)
+        ], timeout=15, deadline=deadline)
         try:
             body = json.loads(raw)
             duration = Decimal(str(body["format"]["duration"]))
@@ -162,6 +200,7 @@ class FFmpeg:
         duration: Decimal,
         subtitle: str,
         output_path: Path,
+        deadline: float | None = None,
     ) -> Segment:
         output = self.path_in_run(output_path)
         image = self.path_in_run(image_path)
@@ -193,11 +232,11 @@ class FFmpeg:
                 "-pix_fmt", "yuv420p", "-r", str(FPS),
                 "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
                 "-f", "mp4", str(candidate),
-            ], timeout=120)
+            ], timeout=120, deadline=deadline)
             candidate.replace(output)
         return Segment(output, render_duration)
 
-    def concat(self, segments: list[Segment], *, output_path: Path) -> None:
+    def concat(self, segments: list[Segment], *, output_path: Path, deadline: float | None = None) -> None:
         output = self.path_in_run(output_path)
         if not segments:
             raise FFmpegError("没有可拼接的片段")
@@ -221,12 +260,12 @@ class FFmpeg:
                     "-protocol_whitelist", "file", "-f", "concat", "-safe", "1", "-i", str(manifest),
                     "-map", "0:v:0", "-map", "0:a:0", "-c", "copy",
                     "-movflags", "+faststart", "-f", "mp4", str(output),
-                ], timeout=120)
+                ], timeout=120, deadline=deadline)
             finally:
                 manifest.unlink(missing_ok=True)
 
-    def verify_final(self, path: Path, *, expected_duration: Decimal) -> MediaInfo:
-        info = self.probe(path)
+    def verify_final(self, path: Path, *, expected_duration: Decimal, deadline: float | None = None) -> MediaInfo:
+        info = self.probe(path, deadline=deadline)
         if not (info.has_video and info.has_audio):
             raise FFmpegError("成片必须同时包含视频流和音频流")
         if abs(info.duration - expected_duration) > _DURATION_TOLERANCE:

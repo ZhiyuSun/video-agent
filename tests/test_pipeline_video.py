@@ -1,11 +1,14 @@
 import hashlib
 import json
+import os
 import shutil
+import signal
 import subprocess
 from decimal import Decimal
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
 
@@ -16,7 +19,7 @@ from pipeline.artifacts import read_storyboard
 from toolkit.definition import ExecutionContext
 from toolkit.media import start_media_run
 from toolkit.runtime import ToolRuntime
-from tools.ffmpeg import FPS, FFmpeg, FFmpegError, find_cjk_font
+from tools.ffmpeg import FPS, FFmpeg, FFmpegError, FFmpegTimeout, find_cjk_font
 from tools.image import GeneratedImage, ImageMetadata, ImageToolError
 from tools.tts import GeneratedSpeech, TTSToolError, VoiceMetadata
 
@@ -47,15 +50,17 @@ class PipelineRenderTests(TestCase):
         self.run_dir.mkdir()
         self.storyboard = _storyboard(self.run_dir)
         self.commands = []
+        self.timeouts = []
+        self.now = 10.0
         self.audio_duration = "1.750"
         self.final_probe = _probe_json("2.021", "video", "audio")
-        self.renderer = FFmpeg(self.run_dir, runner=self.runner)
+        self.renderer = FFmpeg(self.run_dir, runner=self.runner, clock=lambda: self.now)
 
-    def runner(self, argv, **kwargs):
+    def runner(self, argv, *, timeout):
         self.assertIsInstance(argv, list)
-        self.assertFalse(kwargs.get("shell", False))
-        self.assertGreater(kwargs["timeout"], 0)
+        self.assertGreater(timeout, 0)
         self.commands.append(argv)
+        self.timeouts.append(timeout)
         if argv[0] == "ffprobe":
             stdout = _probe_json(self.audio_duration, "audio") if argv[-1].endswith(".mp3") else self.final_probe
         else:
@@ -63,9 +68,23 @@ class PipelineRenderTests(TestCase):
             stdout = ""
         return subprocess.CompletedProcess(argv, 0, stdout, "")
 
-    def render_with_fake_runner(self):
+    def render_with_fake_runner(self, **kwargs):
         with patch.object(self.renderer, "_subtitle_font"), patch("tools.ffmpeg._subtitle_png"):
-            return render.render_run(self.storyboard, renderer=self.renderer)
+            return render.render_run(self.storyboard, renderer=self.renderer, **kwargs)
+
+    def assert_render_failure(self, *, code, stage, shot, elapsed=None):
+        marker = json.loads((self.run_dir / "render.json").read_text(encoding="utf-8"))
+        self.assertEqual(marker["status"], "failed")
+        self.assertEqual(marker["error_code"], code)
+        self.assertEqual(marker["stage"], stage)
+        self.assertEqual(marker["shot"], shot)
+        self.assertGreaterEqual(marker["elapsed_seconds"], 0)
+        if elapsed is not None:
+            self.assertEqual(marker["elapsed_seconds"], elapsed)
+        self.assertFalse((self.run_dir / "final.mp4").exists())
+        self.assertEqual(list(self.run_dir.glob(".final-*")), [])
+        self.assertEqual(list(self.run_dir.glob(".shot-*")), [])
+        self.assertEqual(list((self.run_dir / "segments").glob(".concat-*")), [])
 
     def test_subtitle_data_is_not_interpolated_and_commands_are_argv(self):
         folder = self.run_dir / "assets with spaces: ' %"
@@ -123,11 +142,59 @@ class PipelineRenderTests(TestCase):
                 self.final_probe = _probe_json(duration, *streams)
                 marker = self.run_dir / "render.json"
                 marker.write_text('{"status":"success"}', encoding="utf-8")
+                (self.run_dir / "final.mp4").write_bytes(b"previous render")
                 with self.assertRaises(FFmpegError):
                     self.render_with_fake_runner()
-                self.assertFalse(marker.exists())
-                self.assertFalse((self.run_dir / "final.mp4").exists())
+                self.assert_render_failure(code="verify_failed", stage="verify", shot=None)
                 self.assertEqual(self.commands[-1][0], "ffprobe")
+
+    def test_deadline_passes_remaining_time_and_prevents_second_shot_processes(self):
+        self.storyboard = _storyboard(self.run_dir, ("骑车。", "骑车。"))
+
+        def spend_budget(argv, *, timeout):
+            result = self.runner(argv, timeout=timeout)
+            self.now += 10 if argv[0] == "ffprobe" else 15
+            return result
+
+        self.renderer = FFmpeg(self.run_dir, runner=spend_budget, clock=lambda: self.now)
+        with self.assertRaises(FFmpegTimeout):
+            self.render_with_fake_runner(total_timeout=25)
+        self.assertEqual([argv[0] for argv in self.commands], ["ffprobe", "ffmpeg"])
+        self.assertEqual(self.timeouts, [15, 15])
+        self.assert_render_failure(code="timeout", stage="shot_probe", shot=2, elapsed=25)
+
+    def test_concat_command_error_removes_partial_output_and_records_failure(self):
+        def break_concat(argv, *, timeout):
+            result = self.runner(argv, timeout=timeout)
+            if "concat" in argv:
+                return subprocess.CompletedProcess(argv, 1, "", "failed after writing partial output")
+            return result
+
+        self.renderer = FFmpeg(self.run_dir, runner=break_concat)
+        with self.assertRaises(FFmpegError):
+            self.render_with_fake_runner()
+        self.assert_render_failure(code="ffmpeg_failed", stage="concat", shot=None)
+
+    def test_segment_timeout_is_retryable_at_runtime_and_records_failure(self):
+        def timeout_during_encode(argv, *, timeout):
+            result = self.runner(argv, timeout=timeout)
+            if argv[0] == "ffmpeg":
+                self.now += timeout
+                raise subprocess.TimeoutExpired(argv, timeout)
+            return result
+
+        self.renderer = FFmpeg(self.run_dir, runner=timeout_during_encode, clock=lambda: self.now)
+        ctx = ExecutionContext(
+            run_id=self.run_dir.name, run_dir=self.run_dir, storyboard=self.storyboard, renderer=self.renderer,
+        )
+        runtime, snapshot = start_media_run(self.run_dir)
+        with patch.object(self.renderer, "_subtitle_font"), patch("tools.ffmpeg._subtitle_png"):
+            result = render.call_render_video(ctx, runtime=runtime, snapshot=snapshot)
+        self.assertTrue(result["is_error"])
+        error = json.loads(result["content"])["error"]
+        self.assertEqual(error["code"], "TIMEOUT")
+        self.assertIs(error["retryable"], True)
+        self.assert_render_failure(code="timeout", stage="shot_render", shot=1, elapsed=120)
 
     def test_verified_video_publishes_hash_and_duration(self):
         result = self.render_with_fake_runner()
@@ -148,6 +215,50 @@ class PipelineRenderTests(TestCase):
                 with patch.object(self.renderer, "_subtitle_font"), patch("tools.ffmpeg._subtitle_png") as subtitle:
                     render.render_run(self.storyboard, renderer=self.renderer)
                 self.assertEqual(subtitle.call_args.args[0], "换一句旁白。")
+
+
+@skipUnless(os.name == "posix" and shutil.which("sleep"), "需要 POSIX 进程组和 sleep")
+class FFmpegTimeoutTests(TestCase):
+    def test_timeout_kills_descendant_and_reaps_direct_child(self):
+        run_dir = Path(self.enterContext(TemporaryDirectory()))
+        pids_path = run_dir / "pids"
+        fake_ffmpeg = run_dir / "ffmpeg"
+        fake_ffmpeg.write_text(
+            '#!/bin/sh\nsleep 60 &\nprintf "%s %s\\n" "$$" "$!" > "$1"\nwait\n', encoding="utf-8",
+        )
+        fake_ffmpeg.chmod(0o700)
+
+        def clean_up_sleeper():
+            if pids_path.exists():
+                _, child = map(int, pids_path.read_text().split())
+                try:
+                    os.kill(child, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+        self.addCleanup(clean_up_sleeper)
+        renderer = FFmpeg(run_dir)
+        started = monotonic()
+        with self.assertRaises(FFmpegTimeout):
+            renderer._run([str(fake_ffmpeg), str(pids_path)], timeout=1)
+        parent, child = map(int, pids_path.read_text().split())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(parent, 0)
+        limit = started + 2.9
+        while monotonic() < limit:
+            try:
+                os.kill(child, 0)
+                # 容器的 PID 1 可能暂时没回收孤儿。Z 已退出，无法继续执行。
+                if Path(f"/proc/{child}/stat").read_text().split(") ", 1)[1].startswith("Z "):
+                    break
+            except ProcessLookupError:
+                break
+            except FileNotFoundError:
+                pass
+            sleep(0.01)
+        else:
+            self.fail("超时后孙进程仍在运行")
+        self.assertLess(monotonic() - started, 3)
 
 
 class VideoCommandTests(TestCase):
