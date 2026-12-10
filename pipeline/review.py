@@ -11,25 +11,26 @@ from uuid import uuid4
 import httpx
 
 from agent.loop_guard import StopReason
-from agent.review import RewriteNarration, RewriteVisual, run_review
+from agent.review import RewriteNarration, RewriteVisual, apply_rewrite, run_review
 from llm_types import ModelCall
 from pipeline.artifacts import read_storyboard
 from pipeline.options import add_paid_call_limit
 from pipeline.render import call_render_video
-from pipeline.voice import add_voice_options, print_voice_progress
+from pipeline.voice import print_voice_progress
 from runtime.gateway import ModelGateway
-from runtime.redaction import redact_text_values
+from runtime.redaction import redact_text_values, run_redactor
 from schemas import Storyboard
 from toolkit.artifacts import write_run_record
-from toolkit.cache import MediaCache
+from toolkit.cache import MediaCache, cache_key
 from toolkit.definition import ExecutionContext, ToolCall, ToolResult
-from toolkit.media import start_media_run
+from toolkit.media import VOICE_ID, start_media_run
 from toolkit.registry import ToolSnapshot, ToolSnapshotError
 from toolkit.runtime import ToolRuntime
+from toolkit.voice_tasks import latest_voice_tasks
 from tools.ffmpeg import FFmpeg, FFmpegError
 from tools.image import MiniMaxImageTool
 from tools.minimax import MiniMaxError
-from tools.tts import MiniMaxTTSTool
+from tools.tts import MiniMaxTTSTool, async_voice_payload
 
 _REVIEWED_STORYBOARD = "storyboard.reviewed.json"
 
@@ -41,6 +42,24 @@ def _execution(reply: ToolResult) -> dict:
     return {"status": "success", "result": body}
 
 
+def _unfinished_rewrites(reviews: list[dict]) -> dict[int, list[RewriteNarration]]:
+    pending: dict[int, list[RewriteNarration]] = {}
+    for review in reviews:
+        for row in [*review.get("recoveries", []), *review["rounds"]]:
+            decision = row["decision"]
+            if not decision or decision.get("action") != "rewrite_narration":
+                continue
+            shot = decision["shot"]
+            if row.get("execution", {}).get("status") == "success":
+                pending.pop(shot, None)
+            elif row.get("action") == "allowed":
+                pending.setdefault(shot, []).append(RewriteNarration.model_validate(decision))
+        if "inflight_voice" in review:
+            decision = RewriteNarration.model_validate(review["inflight_voice"])
+            pending.setdefault(decision.shot, []).append(decision)
+    return pending
+
+
 def review_run(
     ctx: ExecutionContext, *, runtime: ToolRuntime, snapshot: ToolSnapshot,
     call_model: ModelCall, redact: Callable[[str], str] = str,
@@ -48,28 +67,15 @@ def review_run(
     report_path = ctx.path("review.json")
     reviewed_path = ctx.path(_REVIEWED_STORYBOARD)
     review_id = uuid4().hex
-    report = {"review_id": review_id, "storyboard": _REVIEWED_STORYBOARD, "render": None}
-    prior_history = []
+    report = {"review_id": review_id, "storyboard": _REVIEWED_STORYBOARD, "render": None, "recoveries": []}
     if report_path.is_file():
         previous = json.loads(report_path.read_text(encoding="utf-8"))
         archived = previous.pop("previous_reviews", [])
         report["previous_reviews"] = [*archived, previous]
-        # 已出结果的返工由修订稿体现。保留仍可能需要查单的原参数。
-        pending = {}
-        for review in report["previous_reviews"]:
-            for item in review["rounds"]:
-                decision = item["decision"]
-                execution = item.get("execution", {})
-                if not decision or decision.get("action") != "rewrite_narration":
-                    continue
-                shot = decision["shot"]
-                if (execution.get("status") == "success"
-                        or execution.get("error_code") in ("VOICE_TASK_FAILED", "VOICE_TASK_EXPIRED")):
-                    pending.pop(shot, None)
-                if execution.get("error_code") in ("TIMEOUT", "NETWORK"):
-                    pending.setdefault(shot, item)
-        prior_history = list(pending.values())
     saved_storyboard = None
+
+    def write_report() -> None:
+        write_run_record(report_path, redact_text_values(report, redact))
 
     def save_round(storyboard: Storyboard, rounds: list[dict], reason: StopReason | None) -> None:
         nonlocal saved_storyboard
@@ -77,28 +83,60 @@ def review_run(
             write_run_record(reviewed_path, redact_text_values(storyboard.model_dump(), redact))
             saved_storyboard = storyboard
         report.update(rounds=rounds, stop_reason=reason)
-        write_run_record(report_path, redact_text_values(report, redact))
+        report.pop("inflight_voice", None)
+        write_report()
 
-    def execute(decision: RewriteNarration | RewriteVisual) -> dict:
+    def execute(decision: RewriteNarration | RewriteVisual, *, task_id: int | None = None) -> dict:
         if isinstance(decision, RewriteNarration):
             name = "synthesize_shot_voice"
             arguments = {"shot": decision.shot, "text": decision.narration}
         else:
             name = "generate_shot_image"
             arguments = {"shot": decision.shot, "prompt": decision.prompt}
-        call = ToolCall(f"review-{review_id}-{len(report['rounds']) + 1}", name,
-                        json.dumps(arguments, ensure_ascii=False))
-        return _execution(runtime.invoke(snapshot, call, ctx))
+        if task_id is not None:
+            suffix = f"recovery-{decision.shot}"
+            tool_ctx = replace(ctx, voice_resume_task_id=task_id)
+        else:
+            suffix = str(len(report["rounds"]) + 1)
+            tool_ctx = ctx
+            if isinstance(decision, RewriteNarration) and ctx.async_voice:
+                report["inflight_voice"] = decision.model_dump()
+                write_report()
+        call = ToolCall(f"review-{review_id}-{suffix}", name, json.dumps(arguments, ensure_ascii=False))
+        return _execution(runtime.invoke(snapshot, call, tool_ctx))
 
-    save_round(ctx.storyboard, [], None)
+    def pending_voice_shots() -> set[int]:
+        return {shot for shot, task in latest_voice_tasks(ctx).items()
+                if task.status in ("submitted", "submitting", "unknown")}
+
+    storyboard = ctx.storyboard
+    save_round(storyboard, [], None)
+    unfinished = _unfinished_rewrites(report.get("previous_reviews", []))
+    redact_payload = run_redactor()
+    for shot, task in sorted(latest_voice_tasks(ctx).items()):
+        if (not 1 <= shot <= len(storyboard.shots) or task.task_id is None
+                or task.status not in ("submitted", "succeeded")):
+            continue
+        for decision in reversed(unfinished.get(shot, [])):
+            payload = async_voice_payload(redact_payload(decision.narration), voice_id=VOICE_ID)
+            if cache_key(payload) != task.payload_sha256:
+                continue
+            if task.status == "succeeded" and storyboard.shots[shot - 1].narration == decision.narration:
+                break
+            outcome = execute(decision, task_id=task.task_id)
+            report["recoveries"].append({"task_id": task.task_id, "decision": decision.model_dump(), "execution": outcome})
+            if outcome["status"] == "success":
+                storyboard = apply_rewrite(storyboard, decision)
+            save_round(storyboard, [], None)
+            break
     result = run_review(
-        ctx.storyboard, call_model=call_model, execute=execute, on_round=save_round, prior_history=prior_history,
+        storyboard, call_model=call_model, execute=execute, on_round=save_round, pending_voice_shots=pending_voice_shots,
     )
     save_round(result.storyboard, result.rounds, result.stop_reason)
     # 当前分镜只纳入已经落盘的成功返工，所有停止原因都走同一次本地合成。
     render_ctx = replace(ctx, storyboard=result.storyboard)
     report["render"] = _execution(call_render_video(render_ctx, runtime=runtime, snapshot=snapshot))
-    write_run_record(report_path, redact_text_values(report, redact))
+    write_report()
     return report
 
 
@@ -109,7 +147,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--thinking", choices=("enabled", "disabled"), help="显式设置审片模型的思考模式")
     parser.add_argument("--no-cache", action="store_true", help="返工时不读写跨运行缓存")
     add_paid_call_limit(parser)
-    add_voice_options(parser)
+    parser.add_argument("--sync-voice", action="store_true", help="在没有异步任务台账的运行中使用同步配音")
     args = parser.parse_args(argv)
 
     try:
@@ -136,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
                 image_client=MiniMaxImageTool.from_env(client=client),
                 voice_client=MiniMaxTTSTool.from_env(client=client),
                 media_cache=None if args.no_cache else MediaCache(),
-                async_voice=not args.sync_voice, resubmit_unknown=args.resubmit_unknown,
+                async_voice=not args.sync_voice,
                 voice_progress=print_voice_progress,
             )
             report = review_run(ctx, runtime=runtime, snapshot=snapshot, call_model=gateway, redact=gateway.redact)

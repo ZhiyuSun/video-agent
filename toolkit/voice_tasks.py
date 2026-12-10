@@ -48,6 +48,17 @@ _LEDGER = TypeAdapter(dict[str, list[VoiceTask]])
 _Publish = Callable[[GeneratedSpeech], dict[str, object]]
 
 
+def _read_voice_tasks(path: Path) -> dict[str, list[VoiceTask]]:
+    try:
+        return _LEDGER.validate_json(path.read_bytes())
+    except FileNotFoundError:
+        return {}
+
+
+def latest_voice_tasks(ctx: ExecutionContext) -> dict[int, VoiceTask]:
+    return {int(shot): tasks[-1] for shot, tasks in _read_voice_tasks(ctx.path("voice_tasks.json")).items() if tasks}
+
+
 class VoiceTasks:
     def __init__(self, ctx: ExecutionContext, *, shot: int, text: str, voice_id: str) -> None:
         self.ctx = ctx
@@ -61,10 +72,7 @@ class VoiceTasks:
         self.relative_audio = f"audio/shot_{shot:02d}.mp3"
         self.audio = ctx.path(self.relative_audio)
         self.endpoint_hash = sha256(self.client.endpoint.encode()).hexdigest() if self.client else None
-        try:
-            self.records = _LEDGER.validate_json(self.path.read_bytes())
-        except FileNotFoundError:
-            self.records = {}
+        self.records = _read_voice_tasks(self.path)
         self.attempts = self.records.setdefault(self.shot, [])
 
     def _save(self) -> None:
@@ -81,6 +89,14 @@ class VoiceTasks:
         self.ctx.voice_progress(f"第 {self.shot} 镜 {action}{suffix}")
 
     def prepare(self, publish: _Publish) -> Callable[[], dict[str, object]] | None:
+        if self.ctx.voice_resume_task_id is not None:
+            # 恢复只允许查询匹配的任务。预检与执行之间任务可能已经变更。
+            if self.attempts:
+                task = self.attempts[-1]
+                if (task.task_id == self.ctx.voice_resume_task_id
+                        and task.status in ("submitted", "succeeded") and task.payload_sha256 == self.payload_hash):
+                    return lambda: self._resume(task, publish)
+            return self._report_mismatch
         if not self.attempts:
             return None
         task = self.attempts[-1]

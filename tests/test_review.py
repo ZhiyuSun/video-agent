@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -12,7 +13,7 @@ from toolkit.definition import ExecutionContext
 from toolkit.media import start_media_run
 from tools.ffmpeg import FFmpeg
 from tools.image import GeneratedImage, ImageMetadata
-from tools.tts import GeneratedSpeech, TTSToolError, VoiceMetadata
+from tools.tts import DownloadedVoice, GeneratedSpeech, TTSToolError, VoiceMetadata, VoiceQuery, VoiceSubmission
 
 
 def _rewrite(text, shot=1, *, action="rewrite_narration"):
@@ -46,6 +47,7 @@ class ReviewTests(TestCase):
         )
         self.observations = []
         self.system_prompts = []
+        self.query_counts_at_model_call = []
         self.render = self.enterContext(patch("toolkit.media.render_run", return_value={
             "path": "final.mp4", "actual_duration_seconds": 8.0, "sha256": "a" * 64,
         }))
@@ -54,6 +56,7 @@ class ReviewTests(TestCase):
         script = iter(decisions)
 
         def call_model(messages):
+            self.query_counts_at_model_call.append(self.voice.query.call_count)
             self.system_prompts.append(messages[0]["content"])
             self.observations.append(json.loads(messages[-1]["content"].split("\n", 2)[1]))
             verdict = next(script)
@@ -128,20 +131,53 @@ class ReviewTests(TestCase):
         self.assertEqual(report["rounds"][0]["execution"]["error_code"], "APPROVAL_REQUIRED")
         self.voice.synthesize.assert_not_called()
 
-    def test_reopen_feeds_original_timed_out_narration_and_keeps_prior_audit(self):
+    def enable_async_voice(self):
+        self.ctx = replace(self.ctx, async_voice=True, voice_progress=Mock())
+        self.voice.endpoint = "https://api.minimaxi.com"
+        self.voice.submit.return_value = VoiceSubmission(73, "trace", 10, 0.002, "CNY")
+
+    def test_reopen_queries_the_original_task_before_model_and_blocks_changed_narration(self):
+        self.enable_async_voice()
+        self.voice.query.side_effect = TTSToolError(code="timeout")
         decision = _rewrite("一条新旁白。")
-        previous = {"review_id": "previous", "stop_reason": "max_rounds", "rounds": [
-            {"round": 1, "decision": decision, "action": "allowed",
-             "execution": {"status": "failed", "error_code": "TIMEOUT"}},
-            {"round": 2, "decision": _rewrite("另一条旁白。"), "action": "allowed",
-             "execution": {"status": "failed", "error_code": "VOICE_TASK_MISMATCH"}},
-        ]}
-        (self.run_dir / "review.json").write_text(json.dumps(previous, ensure_ascii=False))
-        report = self.run_script(decision, {"verdict": "pass"})
-        unresolved = self.observations[0]["previous_review_unresolved"]
-        self.assertEqual([row["decision"] for row in unresolved], [decision])
+        previous = self.run_script(decision, {"verdict": "pass"})
+        self.render.reset_mock()
+        report = self.run_script(
+            _rewrite("另一条旁白。"), _rewrite("另一幅画面。", action="rewrite_visual"), {"verdict": "pass"},
+        )
+        self.voice.submit.assert_called_once()
+        self.image.generate.assert_not_called()
+        self.assertEqual(self.voice.submit.call_args.args, (decision["narration"],))
+        self.assertEqual([call.args for call in self.voice.query.call_args_list], [(73,), (73,)])
+        self.assertEqual(self.query_counts_at_model_call, [0, 1, 2, 2, 2])
         self.assertEqual(report["previous_reviews"], [previous])
-        self.voice.synthesize.assert_called_once()
+        self.assertEqual(report["recoveries"][0]["decision"], decision)
+        self.assertEqual(report["recoveries"][0]["execution"]["error_code"], "TIMEOUT")
+        self.assertEqual(report["rounds"][0]["action"], "blocked")
+        self.assertEqual(report["rounds"][0]["execution"]["error_code"], "VOICE_TASK_PENDING")
+        self.assertEqual(report["rounds"][1]["execution"]["error_code"], "VOICE_TASK_PENDING")
+        self.assertEqual(self.observations[-1]["history"][0]["execution"]["error_code"], "VOICE_TASK_PENDING")
+        self.assertEqual([row["round"] for row in report["rounds"]], [1, 2, 3])
+        audit = [json.loads(line) for line in (self.run_dir / "tool_calls.jsonl").read_text().splitlines()]
+        self.assertEqual(sum(row.get("paid_slot_reserved") is True for row in audit), 1)
+
+    def test_interrupted_voice_recovery_updates_storyboard_before_the_first_model_call(self):
+        self.enable_async_voice()
+        self.voice.query.side_effect = [KeyboardInterrupt(), VoiceQuery("success", 78)]
+        self.voice.download.return_value = DownloadedVoice(b"mp3", 1000)
+        decision = _rewrite("骑手转向保持平衡。")
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_script(decision)
+        checkpoint = json.loads((self.run_dir / "review.json").read_text())
+        self.assertEqual(checkpoint["inflight_voice"], decision)
+        report = self.run_script({"verdict": "pass"})
+        self.assertEqual(self.observations[-1]["shots"][0]["narration"], decision["narration"])
+        self.assertEqual(self.observations[-1]["pending_voice_shots"], [])
+        self.assertEqual(report["recoveries"][0]["task_id"], 73)
+        self.assertEqual(report["recoveries"][0]["execution"]["status"], "success")
+        self.assertEqual(len(report["rounds"]), 1)
+        self.voice.submit.assert_called_once()
+        self.voice.download.assert_called_once_with(78)
 
     def test_model_error_is_recorded(self):
         report = self.run_script(ModelCallError("请求失败", code="network", retryable=True))

@@ -189,7 +189,7 @@ def _publish_async_voice(
 
 
 def _resume_voice(args: SynthesizeShotVoiceInput, ctx: ExecutionContext):
-    if ctx.async_voice:
+    if ctx.async_voice or ctx.voice_resume_task_id is not None:
         tasks = _voice_tasks(args, ctx)
         return tasks.prepare(partial(_publish_async_voice, args, ctx, tasks))
     if ctx.path("voice_tasks.json").exists():

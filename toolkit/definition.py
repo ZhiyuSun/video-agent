@@ -72,6 +72,7 @@ class ExecutionContext:
     async_voice: bool = False
     resubmit_unknown: bool = False
     voice_progress: Callable[[str], None] = print
+    voice_resume_task_id: int | None = None
 
     def __post_init__(self) -> None:
         run_dir = self.run_dir.resolve(strict=True)
