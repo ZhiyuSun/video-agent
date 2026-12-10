@@ -41,7 +41,7 @@ class CLIRunTest(unittest.TestCase):
         with (
             patch.dict(os.environ, config, clear=True),
             patch.object(sys, "argv", args),
-            patch("cli.perf_counter", side_effect=count()),
+            patch("cli.monotonic", side_effect=count()),
             redirect_stdout(StringIO()),
             redirect_stderr(StringIO()),
         ):
@@ -57,6 +57,7 @@ class CLIRunTest(unittest.TestCase):
         self.assertEqual(run["prompt_version"], "v1")
         self.assertRegex(run["prompt_fingerprint"], r"^[0-9a-f]{64}$")
         self.assertTrue(run["started_at"].endswith("+00:00"))
+        self.assertEqual(run["max_seconds"], 180)
         self.assertEqual(run["duration_seconds"], 2 * rounds + 1)
         self.assertEqual(run["round_count"], rounds)
         self.assertEqual(run["round_durations_seconds"], [1.0] * rounds)
@@ -142,6 +143,31 @@ class CLIRunTest(unittest.TestCase):
         self.assertEqual([event["round"] for event in events[2:-1:2]], [1, 2, 3])
         self.assertEqual([event["result"] for event in events[2:-1:2]], ["invalid"] * 3)
         self.assertEqual(events[-1], {"reason": "repair_exhausted", "error_codes": ["json_invalid"]})
+
+    def test_generation_deadline_prevents_repair_round(self):
+        with patch.object(OpenAIChatModel, "__call__", return_value=INVALID_REPLY) as model:
+            exit_code, run_dir, run = self.run_cli(CONFIG, extra_args=("--max-seconds", "3"))
+
+        model.assert_called_once()
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(run["max_seconds"], 3)
+        self.assertEqual((run["status"], run["error_type"], run["round_count"]), ("timeout", "timeout", 1))
+        self.assertEqual(len(run["round_transport"]), 1)
+        attempts = json.loads((run_dir / "attempts.json").read_text(encoding="utf-8"))
+        self.assertEqual([attempt["error_codes"] for attempt in attempts], [["json_invalid"]])
+        _, _, _, failed = self.assert_events(run_dir, ["run.started", "round.started", "round.finished", "run.failed"])
+        self.assertEqual(failed, {"reason": "timeout", "error_codes": ["timeout"]})
+
+    def test_budget_expired_before_first_round_writes_run_without_calls(self):
+        with patch.object(OpenAIChatModel, "__call__") as model:
+            exit_code, run_dir, run = self.run_cli(CONFIG, extra_args=("--max-seconds", "1"))
+
+        model.assert_not_called()
+        self.assertEqual(exit_code, 1)
+        self.assertEqual((run["status"], run["error_type"], run["round_count"]), ("timeout", "timeout", 0))
+        self.assertEqual(run["round_transport"], [])
+        self.assertIsNone(run["served_model"])
+        self.assert_events(run_dir, ["run.started", "run.failed"])
 
     def test_second_call_failure_keeps_first_attempt_and_redacts_api_key(self):
         key = CONFIG["LLM_API_KEY"]

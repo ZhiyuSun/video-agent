@@ -4,8 +4,9 @@ import json
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
+from math import isfinite
 from pathlib import Path
-from time import perf_counter
+from time import monotonic
 from typing import Literal
 
 from agent.generation import (
@@ -14,7 +15,7 @@ from agent.generation import (
     StoryboardModelCallError,
     generate_storyboard_with_attempts,
 )
-from llm_types import Message, ModelCallErrorCode
+from llm_types import Message, ModelCallError, ModelCallErrorCode
 from schemas import Storyboard
 
 from .events import RunEventLog, redact_text_values
@@ -22,7 +23,8 @@ from .gateway import GatewayTransport, ModelGateway
 from .pricing import CostBreakdown, CostTotal, TokenUsage
 
 
-RunStatus = Literal["success", "repair_exhausted", "model_call_failed"]
+DEFAULT_MAX_SECONDS = 180.0
+RunStatus = Literal["success", "repair_exhausted", "model_call_failed", "timeout"]
 
 
 @dataclass(frozen=True)
@@ -43,7 +45,7 @@ class StoryboardRun:
 
     @property
     def repair_rounds(self) -> int:
-        return self.round_count - 1
+        return max(0, self.round_count - 1)
 
 
 def run_storyboard(
@@ -51,9 +53,12 @@ def run_storyboard(
     target_seconds: int,
     *,
     thinking: Literal["enabled", "disabled"] | None = None,
-    clock: Callable[[], float] = perf_counter,
+    max_seconds: float = DEFAULT_MAX_SECONDS,
+    clock: Callable[[], float] = monotonic,
 ) -> StoryboardRun:
     """生成一次分镜并写入与 CLI 一致的运行产物。"""
+    if not isfinite(max_seconds) or max_seconds <= 0:
+        raise ValueError("max_seconds 必须是有限的正数")
     started_at = datetime.now(timezone.utc)
     started = clock()
     run_dir = Path("runs") / started_at.strftime("%Y%m%dT%H%M%S.%fZ")
@@ -64,7 +69,9 @@ def run_storyboard(
         model = None
         try:
             model = ModelGateway("storyboard", thinking=thinking)
-            run = _generate_and_write(topic, target_seconds, model, run_dir, events, started_at, started, clock)
+            run = _generate_and_write(
+                topic, target_seconds, model, run_dir, events, started_at, started, clock, max_seconds=max_seconds,
+            )
         except BaseException as exc:
             try:
                 if isinstance(exc, KeyboardInterrupt):
@@ -83,7 +90,7 @@ def run_storyboard(
         else:
             events.append("run.failed", {
                 "reason": run.status,
-                "error_codes": run.round_error_codes[-1],
+                "error_codes": [run.error_type] if run.error_type is not None else run.round_error_codes[-1],
             }, redact=model.redact)
         return run
 
@@ -97,20 +104,27 @@ def _generate_and_write(
     started_at: datetime,
     started: float,
     clock: Callable[[], float],
+    *,
+    max_seconds: float,
 ) -> StoryboardRun:
+    deadline = started + max_seconds
     round_durations: list[float] = []
     round_transport: list[GatewayTransport] = []
+    round_started = started
 
     def timed_call(messages: list[Message]) -> str:
-        round_started = clock()
         try:
-            return model(messages)
+            return model(messages, deadline=deadline)
         finally:
             # 失败的模型调用也占一轮，并记录其耗时。
             round_durations.append(clock() - round_started)
             round_transport.append(model.last_transport)
 
     def record_round_start(round_number: int) -> None:
+        nonlocal round_started
+        round_started = clock()
+        if round_started >= deadline:
+            raise ModelCallError("分镜生成已达到总时限", code="timeout", retryable=False)
         events.append("round.started", {"round": round_number, "phase": "initial" if round_number == 1 else "repair"})
 
     def record_round_end(round_number: int, result: RoundResult) -> None:
@@ -134,8 +148,8 @@ def _generate_and_write(
         )
     except (StoryboardGenerationError, StoryboardModelCallError) as exc:
         if isinstance(exc, StoryboardModelCallError):
-            status = "model_call_failed"
             error_type = exc.code
+            status = "timeout" if error_type == "timeout" and clock() >= deadline else "model_call_failed"
         else:
             status = "repair_exhausted"
             last_round_error_codes = exc.attempts[-1].error_codes
@@ -149,7 +163,7 @@ def _generate_and_write(
         prompt = result.prompt
 
     round_served_models = [transport.served_model for transport in round_transport]
-    served_model = round_served_models[-1]
+    served_model = round_served_models[-1] if round_served_models else None
     round_billing = [
         [attempt for route in transport.routes for attempt in route.billing_attempts]
         for transport in round_transport
@@ -161,7 +175,8 @@ def _generate_and_write(
     ]
     total_usage = TokenUsage.combine(usage for usage in round_usages if usage is not None)
     cost = CostBreakdown(
-        total=CostTotal.combine(round_costs), first_round=round_costs[0], repair_rounds=CostTotal.combine(round_costs[1:]),
+        total=CostTotal.combine(round_costs), first_round=CostTotal.combine(round_costs[:1]),
+        repair_rounds=CostTotal.combine(round_costs[1:]),
     )
     run = {
         "status": status,
@@ -174,6 +189,7 @@ def _generate_and_write(
         "request_parameters": model.request_parameters,
         "started_at": started_at.isoformat(),
         "duration_seconds": clock() - started,
+        "max_seconds": max_seconds,
         "round_count": len(round_durations),
         "round_durations_seconds": round_durations,
         "round_transport": [
@@ -200,7 +216,7 @@ def _generate_and_write(
     round_error_codes = [attempt.error_codes for attempt in attempts]
     if status == "success":
         round_error_codes.append([])
-    elif error_type is not None:
+    elif error_type is not None and len(round_durations) > len(attempts):
         round_error_codes.append([error_type])
 
     return StoryboardRun(

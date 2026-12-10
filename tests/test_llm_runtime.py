@@ -9,9 +9,9 @@ from functools import partial
 from unittest.mock import patch
 
 import httpx
-from openai import OpenAI
 
 from llm_types import Message
+from runtime.deadline_http import DeadlineTransport
 from runtime.llm import ModelCallError, OpenAIChatModel, call_model
 from runtime.retry import call_with_retry
 
@@ -58,12 +58,9 @@ def mock_transport(outputs, *, deadline=60.0, config=CONFIG, request_seconds=0.0
         status, data, headers = response
         return httpx.Response(status, json=data, headers=headers)
 
-    def client(**kwargs):
-        return OpenAI(**kwargs, http_client=httpx.Client(transport=httpx.MockTransport(respond)))
-
     with (
         patch.dict(os.environ, config, clear=True),
-        patch("runtime.llm.OpenAI", side_effect=client),
+        patch("runtime.llm.DeadlineTransport", side_effect=partial(DeadlineTransport, transport=httpx.MockTransport(respond))),
         patch("runtime.llm.sleep", side_effect=sleep),
         patch("runtime.llm.monotonic", side_effect=lambda: now),
         patch("runtime.llm.CALL_TIMEOUT_SECONDS", deadline),
@@ -121,14 +118,12 @@ class LLMRuntimeTest(unittest.TestCase):
                 self.assertEqual(payload["thinking"], {"type": thinking})
             return httpx.Response(status_code, json=body)
 
-        with httpx.Client(transport=httpx.MockTransport(respond)) as http_client:
-            # 保留 SDK 的状态码与响应解析逻辑，只替换真实网络请求。
-            with (
-                patch("runtime.llm.OpenAI", side_effect=partial(OpenAI, http_client=http_client)),
-                patch.dict(os.environ, CONFIG, clear=True),
-            ):
-                model = call_model if thinking is None else OpenAIChatModel(thinking=thinking)
-                return model(MESSAGES)
+        with (
+            patch("runtime.llm.DeadlineTransport", side_effect=partial(DeadlineTransport, transport=httpx.MockTransport(respond))),
+            patch.dict(os.environ, CONFIG, clear=True),
+        ):
+            model = call_model if thinking is None else OpenAIChatModel(thinking=thinking)
+            return model(MESSAGES)
 
     def test_sends_explicit_thinking_setting(self):
         choice = {"finish_reason": "stop", "message": {"role": "assistant", "content": "{}"}}

@@ -61,9 +61,9 @@ CLI 和评测在运行开始时创建 `runs/<run_id>/events.jsonl`，每个阶�
 
 各路由的 `billing_attempts` 按发送顺序记录请求模型、UTC 发送时间、用量和估算费用（美元）。用量分为缓存命中 `hit`、未命中 `miss`、输出 `output` 和其中的推理 `reasoning`。每轮及整次运行的 `usage` 分别汇总已有记录的 token 数，全无记录的字段为 `null`。报价按发送请求时所用的模型和 UTC 时段确定，推理 token 已计入输出。缺少用量或价格时，`cost_usd` 为 `null`。已经发起但拿不到用量的失败请求也记为未知费用。每轮的 `cost` 汇总已知费用与未知调用数，顶层 `cost` 还区分总计、首轮和修复轮。价格取自 2026-12-09 的 [DeepSeek 价格页](https://api-docs.deepseek.com/quick_start/pricing/)，估算暂按星期和时段计算，未校正中国法定节假日。
 
-每轮主备共用一个 60 秒截止时间，每条路由最多发起 3 次传输尝试，单次等待最多 8 秒。`Retry-After` 或 `retry-after-ms` 超过等待上限或剩余时间时，该路由停止重试。主路由结束后，限流、过载、超时、网络故障或响应结构异常可以触发切换，备用路由只使用剩余时间。达到截止时间后停止发起新的尝试，在途请求成功返回的正文仍交给 Agent 校验。Agent 内容修复轮数独立计算。SDK 保持 `max_retries=0`，由 runtime 统一控制重试和记录。
+各轮共享整次分镜生成预算，默认 180 秒，可用 `--max-seconds` 调整，实际设置记入 `run.json` 的 `max_seconds`。每轮最多 60 秒，主备共享该轮剩余时间。每条路由最多尝试 3 次，单次等待最多 8 秒。`Retry-After` 或 `retry-after-ms` 超过等待上限或剩余时间时，该路由停止重试。主路由结束后，限流、过载、超时、网络故障或响应结构异常可以触发切换。SDK 保持 `max_retries=0`，由 runtime 统一控制重试和记录。
 
-HTTPX 的读取超时约束等待下一块数据的时间。DeepSeek 非流式请求在等待开始推理时会持续收到保活空行，10 分钟仍未开始推理才关闭连接。只要空行在每次读取超时前抵达，单次 HTTP 请求就可能持续远超 60 秒。整次调用的硬时限和在途请求取消留到 2-5 实现。参见 [DeepSeek 限速与隔离](https://api-docs.deepseek.com/zh-cn/quick_start/rate_limit/#请求保活机制) 和 [HTTPX 超时文档](https://www.python-httpx.org/advanced/timeouts/#fine-tuning-the-configuration)。
+HTTPX 的读取超时约束等待下一块数据的时间。DeepSeek 等待开始推理时会发送空行保活，普通读取超时会被空行持续刷新。模型客户端现在每收到一块响应数据就检查绝对截止时间，逾期时关闭响应并报告超时。检查发生在数据块交付时，响应头到来前或底层读取阻塞期间仍由 HTTPX 的阶段超时处理。指定 transport 后，HTTPX 的环境代理不再自动装载。参见 [DeepSeek 限速与隔离](https://api-docs.deepseek.com/zh-cn/quick_start/rate_limit/#请求保活机制) 和 [HTTPX 超时文档](https://www.python-httpx.org/advanced/timeouts/#fine-tuning-the-configuration)。
 
 主备均失败时，上抛最后一条已执行路由的原始错误，较早路由的错误仍保存在 `round_transport`。例如主路由过载且备用路由认证失败时，最终错误码为 `authentication`，评测会中止批次。
 
@@ -74,6 +74,7 @@ HTTPX 的读取超时约束等待下一块数据的时间。DeepSeek 非流式�
 - `success` 额外写入 `storyboard.json`。
 - `repair_exhausted` 在 `run.json` 记录最后一轮的错误码，并退出 1。
 - `model_call_failed` 在 `run.json` 的 `error_type` 记录最终错误码，如 `authentication` 或 `overloaded`，并退出 1。
+- `timeout` 表示整次分镜生成预算耗尽，`error_type` 同为 `timeout`，并退出 1。未启动的修复轮不计入 `round_count`。
 
 ## 重复评测
 
