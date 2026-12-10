@@ -61,7 +61,7 @@ class Trial:
 
     @property
     def outcome(self) -> Literal["passed", "failed", "execution_failed"]:
-        if self.status == "model_call_failed":
+        if self.status in {"model_call_failed", "timeout"}:
             return "execution_failed"
         if self.status == "success" and self.narration_fill is not None and self.narration_fill.passed:
             return "passed"

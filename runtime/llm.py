@@ -9,7 +9,7 @@ from time import monotonic, sleep
 from typing import Literal, cast
 
 from openai import (
-    APIConnectionError, APIError, APIResponseValidationError, APIStatusError, APITimeoutError, OpenAI,
+    APIConnectionError, APIError, APIResponseValidationError, APIStatusError, APITimeoutError, DefaultHttpxClient, OpenAI,
 )
 from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
 from openai.types.chat.chat_completion import Choice
@@ -17,6 +17,7 @@ from openai.types.completion_usage import CompletionUsage
 
 from llm_types import Message, ModelCallError as ModelCallError, ModelCallErrorCode
 
+from .deadline_http import DeadlineTransport
 from .pricing import AttemptBilling, TokenUsage, estimate_cost_usd
 from .retry import TransportAttempts, call_with_retry
 
@@ -74,7 +75,10 @@ class OpenAIChatModel:
         extra_body = self.request_parameters if self.request_parameters["thinking"] is not None else None
 
         # 重试统一由 runtime 控制，避免 SDK 重试叠加、绕过预算和日志。
-        with OpenAI(base_url=base_url, api_key=self._config["LLM_API_KEY"], max_retries=0) as client:
+        with OpenAI(
+            base_url=base_url, api_key=self._config["LLM_API_KEY"], max_retries=0,
+            http_client=DefaultHttpxClient(transport=DeadlineTransport(deadline, clock=monotonic)),
+        ) as client:
             def request() -> tuple[str, str]:
                 remaining = deadline - monotonic()
                 if remaining <= 0:

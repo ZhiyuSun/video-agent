@@ -114,7 +114,11 @@ def generate_storyboard_with_attempts(
     max_calls = max_repairs + 1
 
     for attempt in range(1, max_calls + 1):
-        on_round_start(attempt)
+        try:
+            on_round_start(attempt)
+        except ModelCallError as exc:
+            # 运行时可能在预算耗尽时拒绝开启新一轮，此时没有轮次结果。
+            raise StoryboardModelCallError(exc, attempts, prompt) from exc
         try:
             raw_output = call_model([message.copy() for message in messages])
         except ModelCallError as exc:

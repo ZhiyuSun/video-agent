@@ -60,6 +60,16 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(gateway.last_transport.served_model, "test-model-revision")
         self.assertEqual(len(gateway.last_transport.routes), 1)
 
+    def test_overall_deadline_limits_primary_and_backup(self):
+        responses = [(429, {}, {"Retry-After": "30"}), chat_response("backup reply")]
+        with mock_transport(responses, config=FALLBACK_CONFIG, request_seconds=2) as (_, requests, waits):
+            gateway = ModelGateway("storyboard")
+            self.assertEqual(gateway(MESSAGES, deadline=5), "backup reply")
+
+        self.assert_request_models(requests, ["test-model", "backup-model"])
+        self.assertEqual([request.extensions["timeout"]["read"] for request in requests], [5, 3])
+        self.assertEqual(waits, [])
+
     def test_configuration_account_and_request_errors_never_switch(self):
         for response, code in [
             ((400, {}, {}), "invalid_request"), ((401, {}, {}), "authentication"),

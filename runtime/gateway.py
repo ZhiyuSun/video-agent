@@ -63,17 +63,19 @@ class ModelGateway:
         self.request_parameters = self._routes[0].request_parameters
         self.last_transport = GatewayTransport()
 
-    def __call__(self, messages: list[Message]) -> str:
-        deadline = llm.monotonic() + llm.CALL_TIMEOUT_SECONDS
+    def __call__(self, messages: list[Message], *, deadline: float | None = None) -> str:
+        round_deadline = llm.monotonic() + llm.CALL_TIMEOUT_SECONDS
+        if deadline is not None:
+            round_deadline = min(round_deadline, deadline)
         transport = self.last_transport = GatewayTransport()
         for index, route in enumerate(self._routes, start=1):
             error_type = None
             try:
-                content = route(messages, deadline=deadline)
+                content = route(messages, deadline=round_deadline)
             except ModelCallError as exc:
                 error_type = exc.code
                 # 重试结束才会走到这里。保留最后一路的原始错误，供评测决定是否中止。
-                if index == len(self._routes) or not _FALLBACK_BY_CODE[exc.code] or llm.monotonic() >= deadline:
+                if index == len(self._routes) or not _FALLBACK_BY_CODE[exc.code] or llm.monotonic() >= round_deadline:
                     raise
             else:
                 transport.served_model = route.last_served_model or route.model
