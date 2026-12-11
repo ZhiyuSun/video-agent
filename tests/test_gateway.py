@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from typing import get_args
 from unittest.mock import patch
 
-from llm_types import ModelCallError, ModelCallErrorCode
+from llm_types import Message, ModelCallError, ModelCallErrorCode
 from runtime.gateway import ModelGateway, _FALLBACK_BY_CODE
 from runtime.llm import OpenAIChatModel
 from tests.test_llm_runtime import CONFIG, DEEPSEEK_USAGE, MESSAGES, chat_response, mock_transport
@@ -14,6 +14,10 @@ from tests.test_llm_runtime import CONFIG, DEEPSEEK_USAGE, MESSAGES, chat_respon
 
 FALLBACK_CONFIG = dict(CONFIG, LLM_FALLBACK_MODEL="backup-model")
 OVERLOADED = (503, {}, {})
+IMAGE_MESSAGES: list[Message] = [{"role": "user", "content": [
+    {"type": "text", "text": "审查实际画面"},
+    {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}},
+]}]
 
 
 class GatewayTest(unittest.TestCase):
@@ -23,6 +27,32 @@ class GatewayTest(unittest.TestCase):
 
     def test_policy_covers_every_error_code(self):
         self.assertEqual(set(_FALLBACK_BY_CODE), set(get_args(ModelCallErrorCode)))
+
+    def test_image_request_skips_text_only_backup(self):
+        config = dict(FALLBACK_CONFIG, LLM_SUPPORTS_VISION="true")
+        with mock_transport([OVERLOADED] * 3, config=config) as (_, requests, _):
+            gateway = ModelGateway("storyboard")
+            with self.assertRaises(ModelCallError) as caught:
+                gateway(IMAGE_MESSAGES)
+        self.assertEqual(caught.exception.code, "overloaded")
+        self.assert_request_models(requests, ["test-model"] * 3)
+        self.assertEqual([json.loads(request.content)["messages"] for request in requests], [IMAGE_MESSAGES] * 3)
+
+    def test_image_request_can_use_vision_backup(self):
+        config = dict(FALLBACK_CONFIG, LLM_SUPPORTS_VISION="1", LLM_FALLBACK_SUPPORTS_VISION="1")
+        with mock_transport([OVERLOADED] * 3 + [chat_response()], config=config) as (_, requests, _):
+            gateway = ModelGateway("storyboard")
+            self.assertEqual(gateway(IMAGE_MESSAGES), "{}")
+        self.assert_request_models(requests, ["test-model"] * 3 + ["backup-model"])
+        self.assertEqual(gateway.last_transport.served_route, 2)
+
+    def test_image_request_needs_at_least_one_vision_route(self):
+        with mock_transport([], config=FALLBACK_CONFIG) as (_, requests, _):
+            gateway = ModelGateway("storyboard")
+            with self.assertRaises(ModelCallError) as caught:
+                gateway(IMAGE_MESSAGES)
+        self.assertEqual(caught.exception.code, "config_invalid")
+        self.assertEqual(requests, [])
 
     def test_fallback_after_primary_retries_uses_only_remaining_time(self):
         config = dict(FALLBACK_CONFIG, LLM_FALLBACK_BASE_URL="https://backup.example.test", LLM_FALLBACK_API_KEY="alt-key")

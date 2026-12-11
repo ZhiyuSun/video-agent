@@ -1,4 +1,4 @@
-"""Agent 和 runtime 共用的文本模型调用契约。"""
+"""Agent 和 runtime 共用的模型调用契约。"""
 
 from collections.abc import Callable
 from typing import Literal, TypedDict
@@ -20,9 +20,26 @@ ModelCallErrorCode = Literal[
 ]
 
 
+class TextBlock(TypedDict):
+    type: Literal["text"]
+    text: str
+
+
+class ImageURL(TypedDict):
+    url: str
+
+
+class ImageBlock(TypedDict):
+    type: Literal["image_url"]
+    image_url: ImageURL
+
+
+ContentBlock = TextBlock | ImageBlock
+
+
 class Message(TypedDict):
     role: Literal["system", "user", "assistant"]
-    content: str
+    content: str | list[ContentBlock]
 
 
 class ModelCallError(RuntimeError):

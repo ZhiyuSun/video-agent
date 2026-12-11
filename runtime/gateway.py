@@ -59,6 +59,10 @@ class ModelGateway:
 
         routes_by_name = {"storyboard": routes}
         self._routes = [llm.OpenAIChatModel(thinking=thinking, config=config) for config in routes_by_name[logical_model]]
+        self._vision_routes = [
+            env.get(name, "").strip().lower() in {"1", "true"}
+            for name in ("LLM_SUPPORTS_VISION", "LLM_FALLBACK_SUPPORTS_VISION")
+        ]
         self.model = self._routes[0].model
         self.request_parameters = self._routes[0].request_parameters
         self.last_transport = GatewayTransport()
@@ -68,14 +72,24 @@ class ModelGateway:
         if deadline is not None:
             round_deadline = min(round_deadline, deadline)
         transport = self.last_transport = GatewayTransport()
-        for index, route in enumerate(self._routes, start=1):
+        has_images = any(
+            block["type"] == "image_url"
+            for message in messages if isinstance(message["content"], list) for block in message["content"]
+        )
+        routes = [
+            (index, route) for index, route in enumerate(self._routes, start=1)
+            if not has_images or self._vision_routes[index - 1]
+        ]
+        if not routes:
+            raise ModelCallError("审片看图需要配置支持图片的模型路由", code="config_invalid", retryable=False)
+        for index, route in routes:
             error_type = None
             try:
                 content = route(messages, deadline=round_deadline)
             except ModelCallError as exc:
                 error_type = exc.code
                 # 重试结束才会走到这里。保留最后一路的原始错误，供评测决定是否中止。
-                if index == len(self._routes) or not _FALLBACK_BY_CODE[exc.code] or llm.monotonic() >= round_deadline:
+                if index == routes[-1][0] or not _FALLBACK_BY_CODE[exc.code] or llm.monotonic() >= round_deadline:
                     raise
             else:
                 transport.served_model = route.last_served_model or route.model

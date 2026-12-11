@@ -14,6 +14,10 @@ from agent.loop_guard import StopReason
 from agent.review import RewriteNarration, RewriteVisual, apply_rewrite, run_review
 from llm_types import ModelCall
 from pipeline.artifacts import read_storyboard
+from pipeline.completion import (
+    COMPLETION_FILE, REVIEWED_STORYBOARD, CompletionRecord, check_completion, collect_evidence,
+    evidence_changes, storyboard_sha256,
+)
 from pipeline.options import add_paid_call_limit
 from pipeline.render import call_render_video
 from pipeline.voice import print_voice_progress
@@ -31,9 +35,6 @@ from tools.ffmpeg import FFmpeg, FFmpegError
 from tools.image import MiniMaxImageTool
 from tools.minimax import MiniMaxError
 from tools.tts import MiniMaxTTSTool, async_voice_payload
-
-_REVIEWED_STORYBOARD = "storyboard.reviewed.json"
-
 
 def _execution(reply: ToolResult) -> dict:
     body = json.loads(reply["content"])
@@ -65,9 +66,9 @@ def review_run(
     call_model: ModelCall, redact: Callable[[str], str] = str,
 ) -> dict:
     report_path = ctx.path("review.json")
-    reviewed_path = ctx.path(_REVIEWED_STORYBOARD)
+    reviewed_path = ctx.path(REVIEWED_STORYBOARD)
     review_id = uuid4().hex
-    report = {"review_id": review_id, "storyboard": _REVIEWED_STORYBOARD, "render": None, "recoveries": []}
+    report = {"review_id": review_id, "storyboard": REVIEWED_STORYBOARD, "render": None, "recoveries": []}
     if report_path.is_file():
         previous = json.loads(report_path.read_text(encoding="utf-8"))
         archived = previous.pop("previous_reviews", [])
@@ -129,13 +130,29 @@ def review_run(
                 storyboard = apply_rewrite(storyboard, decision)
             save_round(storyboard, [], None)
             break
+    renderer = ctx.renderer if ctx.renderer is not None else FFmpeg(ctx.run_dir)
     result = run_review(
         storyboard, call_model=call_model, execute=execute, on_round=save_round, pending_voice_shots=pending_voice_shots,
+        collect_evidence=lambda current: collect_evidence(current, renderer),
     )
     save_round(result.storyboard, result.rounds, result.stop_reason)
     # 当前分镜只纳入已经落盘的成功返工，所有停止原因都走同一次本地合成。
     render_ctx = replace(ctx, storyboard=result.storyboard)
     report["render"] = _execution(call_render_video(render_ctx, runtime=runtime, snapshot=snapshot))
+    if result.evidence is not None and report["render"]["status"] == "success":
+        record = CompletionRecord(
+            review_id=review_id,
+            storyboard_sha256=storyboard_sha256(result.storyboard),
+            shots=list(result.evidence.values()),
+            final_sha256=report["render"]["result"]["sha256"],
+        )
+        # 签字对应模型看到的版本。合成后复核，避免把合成期间改动的素材绑定到旧签字。
+        issues = evidence_changes(ctx.run_dir, record)
+        if issues:
+            report["completion"] = {"status": "rejected", "issues": issues}
+        else:
+            write_run_record(ctx.path(COMPLETION_FILE), record.model_dump())
+            report["completion"] = {"status": "success", "path": COMPLETION_FILE}
     write_report()
     return report
 
@@ -148,24 +165,30 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-cache", action="store_true", help="返工时不读写跨运行缓存")
     add_paid_call_limit(parser)
     parser.add_argument("--sync-voice", action="store_true", help="在没有异步任务台账的运行中使用同步配音")
+    parser.add_argument("--check", action="store_true", help="只校验 completion.json 和当前产物的哈希")
     args = parser.parse_args(argv)
 
     try:
+        if args.check:
+            issues = check_completion(args.run_dir)
+            if issues:
+                print("完成记录已过期", file=sys.stderr)
+                for issue in issues:
+                    print(f"- {issue}", file=sys.stderr)
+                return 1
+            print("完成记录有效")
+            return 0
         renderer = FFmpeg(args.run_dir, font_path=args.font)
         renderer.check_requirements()
         run_dir = renderer.run_dir
-        reviewed = renderer.path_in_run(run_dir / _REVIEWED_STORYBOARD)
-        filename = _REVIEWED_STORYBOARD if reviewed.is_file() else "storyboard.json"
+        reviewed = renderer.path_in_run(run_dir / REVIEWED_STORYBOARD)
+        filename = REVIEWED_STORYBOARD if reviewed.is_file() else "storyboard.json"
         renderer.path_in_run(run_dir / filename)
         try:
             storyboard = read_storyboard(run_dir, filename=filename)
         except ValueError as exc:
             print(f"审片失败：{exc}", file=sys.stderr)
             return 1
-        for shot in storyboard.shots:
-            for name in (f"images/shot_{shot.shot:02d}.png", f"audio/shot_{shot.shot:02d}.mp3"):
-                if not renderer.path_in_run(run_dir / name).is_file():
-                    raise FileNotFoundError(f"缺少审片所需的素材 {name}")
         runtime, snapshot = start_media_run(run_dir, paid_call_limit=args.paid_call_limit)
         gateway = ModelGateway("storyboard", thinking=args.thinking)
         with httpx.Client(timeout=httpx.Timeout(90.0, connect=10.0)) as client:
@@ -190,7 +213,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"成片见 {run_dir / render['result']['path']}")
     else:
         print(f"合成失败（{render['error_code']}）", file=sys.stderr)
-    return 0 if reason == "passed" and render["status"] == "success" else 1
+    completion = report.get("completion", {})
+    if completion.get("status") == "rejected":
+        print(f"完成记录未写入：{'；'.join(completion['issues'])}", file=sys.stderr)
+    return 0 if completion.get("status") == "success" else 1
 
 
 if __name__ == "__main__":
