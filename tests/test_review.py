@@ -100,11 +100,12 @@ class ReviewTests(TestCase):
         script = iter(decisions)
 
         def call_model(messages):
-            self.query_counts_at_model_call.append(self.voice.query.call_count)
-            self.system_prompts.append(messages[0]["content"])
             blocks = messages[-1]["content"]
-            self.observations.append(json.loads(blocks[0]["text"].split("\n", 2)[1]))
-            self.image_blocks.append(blocks[1:])
+            if isinstance(blocks, list):
+                self.query_counts_at_model_call.append(self.voice.query.call_count)
+                self.system_prompts.append(messages[0]["content"])
+                self.observations.append(json.loads(blocks[0]["text"].split("\n", 2)[1]))
+                self.image_blocks.append(blocks[1:])
             verdict = next(script)
             if isinstance(verdict, Exception):
                 raise verdict
@@ -116,6 +117,19 @@ class ReviewTests(TestCase):
         self.assertEqual((self.run_dir / "storyboard.json").read_text(), self.original)
         self.render.assert_called_once()
         return result
+
+    def test_legacy_diagram_visual_rewrite_keeps_the_diagram_tool(self):
+        manifest = self.run_dir / "images.json"
+        manifest.write_text(json.dumps({"shots": [{"shot": 1, "source": "diagram"}]}))
+        with patch("toolkit.diagram.render_diagram", return_value=_png("green")) as execute:
+            report = self.run_script(
+                _rewrite("标出两种方向", action="rewrite_visual"), {"code": "diagram code"}, _pass(1, 2),
+            )
+        self.image.generate.assert_not_called()
+        execute.assert_called_once()
+        self.assertEqual(report["stop_reason"], "passed")
+        self.assertEqual(self.observations[1]["shots"][0]["visual"], "标出两种方向")
+        self.assertEqual((self.run_dir / "images/shot_01.png").read_bytes(), _png("green"))
 
     def test_redo_once_then_pass_and_render_the_updated_storyboard(self):
         text = "骑手通过转向保持平衡。"

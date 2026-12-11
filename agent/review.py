@@ -75,7 +75,7 @@ def _observation(
         "title": storyboard.title,
         "style": storyboard.style,
         "shots": [
-            {"shot": shot.shot, "narration": shot.narration, "visual": shot.visual,
+            {"shot": shot.shot, "narration": shot.narration, "visual": shot.visual, "source": shot.source,
              "rewrite_narration_max_chars": max_narration_chars(shot.seconds),
              "image_attached": shot.shot in image_urls}
             for shot in storyboard.shots

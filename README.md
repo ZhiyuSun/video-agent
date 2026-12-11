@@ -102,6 +102,10 @@ python -m pipeline.images runs/<run_id>
 [国内定价](https://platform.minimax.cn/docs/pricing/overview) · [国际定价](https://platform.minimax.io/docs/pricing/overview)
 有镜头失败时会处理完其他镜头，最后退出 1。用清单里的 `status` 和 `path` 判断当前产物。
 
+分镜的 `source` 省略时按 `image` 处理。v2 优先把关键机制、结构和对比交给 `diagram`，
+全片最多两镜。`pipeline.images` 和 `pipeline.video` 会自动调用示意图工具。
+两个命令的 `--thinking` 可控制示意图代码生成的思考模式。审片要求重画时，示意图沿用同一个工具。
+
 MiniMax 明确返回 1002 时最多重试两次，分别等待 1 秒、2 秒。请求超时或断网
 可能已生成并扣费，程序不会自动重发。图片已生成但下载失败时，仍记录该次生成的
 估算费用和 trace ID。站点未知或生成费用无法确认时，两个费用字段均为 `null`。

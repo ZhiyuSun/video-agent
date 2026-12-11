@@ -86,6 +86,28 @@ class PipelineImagesTests(TestCase):
             self.assertEqual(image.format, "PNG")
             self.assertEqual(image.size, (1280, 720))
 
+    def test_diagram_shot_uses_the_code_generator_without_calling_the_image_provider(self):
+        path = self.run_dir / "storyboard.json"
+        data = json.loads(path.read_text())
+        data["shots"][0]["source"] = "diagram"
+        path.write_text(json.dumps(data))
+        sandbox_output = BytesIO()
+        with Image.new("RGB", (1280, 720)) as image:
+            image.save(sandbox_output, format="PNG")
+        with (
+            patch("pipeline.images.ModelGateway") as gateway,
+            patch("pipeline.images.MiniMaxImageTool.from_env") as image_provider,
+            patch("toolkit.diagram.render_diagram", return_value=sandbox_output.getvalue()) as execute,
+        ):
+            gateway.return_value.side_effect = lambda _: json.dumps({"code": "diagram code"})
+            gateway.return_value.redact.side_effect = str
+            self.assertEqual(main([str(self.run_dir), "--thinking", "disabled"]), 0)
+        gateway.assert_called_once_with("storyboard", thinking="disabled")
+        image_provider.assert_not_called()
+        execute.assert_called_once()
+        manifest = json.loads((self.run_dir / "images.json").read_text())
+        self.assertEqual(manifest["shots"][0]["source"], "diagram")
+
     def test_international_base_url_records_usd(self):
         def handler(request):
             if request.method == "POST":
