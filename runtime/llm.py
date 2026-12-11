@@ -202,7 +202,7 @@ def _complete(
     try:
         completion = client.chat.completions.create(
             model=model,
-            # 共享的文本消息符合 SDK 的聊天消息格式，cast 只供类型检查。
+            # 文本和图片块使用 SDK 的聊天消息格式，cast 只供类型检查。
             messages=cast("list[ChatCompletionMessageParam]", messages),
             extra_body=extra_body,
             timeout=timeout,
