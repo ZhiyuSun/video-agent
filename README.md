@@ -198,6 +198,24 @@ LLM_SUPPORTS_VISION=1 python -m pipeline.review runs/<run_id> --thinking disable
 python -m pipeline.review runs/<run_id> --check
 ```
 
+## 用代码绘制镜头示意图
+
+已经有分镜时，可以让模型为指定镜头写 Matplotlib 代码。例如把第 3 镜换成自行车转向示意图：
+
+```bash
+python -m pipeline.diagram runs/<run_id> --shot 3 --thinking disabled
+```
+
+命令优先读取已审片的分镜。脚本执行失败时，模型收到脱敏后最多 2000 字符的诊断和上一版代码，
+最多修复两次。只有校验通过的 `out.png` 才会替换本镜图片。替换后重新运行审片，
+用新的图片完成签字、合成和哈希校验。已有完成记录里的旧图片哈希仍可用于判断是否过期。
+示意图由 `local_write` 工具执行，不占媒体生成额度。工具快照记在 `diagram_tools.json`，
+调用审计写入同一份 `tool_calls.jsonl`。可用 `VIDEO_AGENT_DISABLED_TOOLS=render_shot_diagram` 停用。
+
+绘图每次在新建的临时目录里启动 `python -I`，只传入 `PATH` 和 `MPLBACKEND=Agg`。
+超时后终止并回收整个子进程组。父进程只接收通过大小和 Pillow 校验的 `out.png`。
+子进程仍具有宿主账号的文件和网络权限。运行不可信代码时，需要由容器或 microVM 限制这些权限。
+
 ## Function Calling 工具
 
 | 工具 | 模型可传参数 | 成功结果 |
@@ -205,9 +223,10 @@ python -m pipeline.review runs/<run_id> --check
 | `generate_shot_image` | `shot`、`prompt` | 图片相对路径、费用、币种、是否命中缓存 |
 | `synthesize_shot_voice` | `shot`、`text` | 音频相对路径、时长、费用、币种、是否命中缓存 |
 | `render_video` | 空对象 `{}` | 成片相对路径、实测时长、SHA-256 |
+| `render_shot_diagram` | `shot`、`code` | 示意图相对路径、SHA-256 |
 
 `toolkit` 管理工具定义和执行，`tools` 提供 MiniMax 和 FFmpeg 适配器。
-`ToolRegistry` 按工具名和版本注册定义，三个工具目前均为 v1。`ToolSnapshot.provider_tools()`
+`ToolRegistry` 按工具名和版本注册定义，当前工具均为 v1。`ToolSnapshot.provider_tools()`
 导出模型可见的输入 Schema。每个 run 的 `tools.json` 记录工具名、版本和 Input Schema 的
 SHA-256。再次操作同一目录会沿用固定的版本和指纹。
 

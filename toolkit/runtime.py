@@ -16,6 +16,7 @@ from toolkit.definition import (
     ArgumentIssue, ExecutionContext, ToolCall, ToolDefinition, ToolError, ToolErrorCode, ToolResult, ToolSchema,
 )
 from toolkit.registry import ToolSnapshot
+from toolkit.sandbox import DiagramError, DiagramTimeout
 from tools.ffmpeg import FFmpegError, FFmpegTimeout, RunPathError
 from tools.image import ImageToolError
 from tools.minimax import is_explicit_rate_limit
@@ -204,6 +205,10 @@ class ToolRuntime:
             )) from None
         except FFmpegError:
             raise _ToolFailure(ToolError(code="RENDER_FAILED", message="视频渲染或成片校验失败")) from None
+        except DiagramTimeout as exc:
+            raise _ToolFailure(ToolError(code="TIMEOUT", message=str(exc), retryable=tool.risk != "paid")) from None
+        except DiagramError as exc:
+            raise _ToolFailure(ToolError(code="DIAGRAM_FAILED", message=str(exc))) from None
 
     @staticmethod
     def _finalize(
