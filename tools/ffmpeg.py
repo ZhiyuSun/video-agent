@@ -4,7 +4,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -14,6 +13,8 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from time import monotonic
 
 from PIL import Image, ImageDraw, ImageFont
+
+from tools.process import kill_process_group
 
 FPS = 25
 WIDTH = 1280
@@ -112,13 +113,7 @@ def _run_process(argv: list[str], *, timeout: float) -> subprocess.CompletedProc
         try:
             stdout, stderr = process.communicate(timeout=timeout)
         except BaseException:
-            # 新会话的组 ID 就是子进程 PID。即使组长已退出，组内仍可能有后代。
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            finally:
-                process.wait()
+            kill_process_group(process)
             raise
         return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
 

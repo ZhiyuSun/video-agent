@@ -55,9 +55,11 @@ class ToolRegistry:
             raise ValueError(f"工具已注册：{tool.name} v{tool.version}")
         self._definitions[key] = tool
 
-    def snapshot(self, routes: Mapping[str, int], *, run_dir: Path) -> ToolSnapshot:
+    def snapshot(
+        self, routes: Mapping[str, int], *, run_dir: Path, manifest_name: str = "tools.json",
+    ) -> ToolSnapshot:
         run_dir = run_dir.resolve(strict=True)
-        path = run_dir / "tools.json"
+        path = run_dir / manifest_name
         resolve_run_path(run_dir, path)
         try:
             return self._load(path)
@@ -67,7 +69,7 @@ class ToolRegistry:
         snapshot = self._select(routes, run_dir=run_dir)
         # 先完整写入再发布。两个进程同时打开同一 run 时，只有一个能固定其版本。
         with TemporaryDirectory(dir=run_dir, prefix=".tool-snapshot-") as scratch:
-            candidate = Path(scratch) / "tools.json"
+            candidate = Path(scratch) / path.name
             candidate.write_text(json.dumps(snapshot._manifest(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             try:
                 os.link(candidate, path)
@@ -94,8 +96,8 @@ class ToolRegistry:
                     raise TypeError("无效的工具名或版本")
                 routes[name] = version
         except (ValueError, KeyError, TypeError) as exc:
-            raise ToolSnapshotError("tools.json 格式无效") from exc
+            raise ToolSnapshotError(f"{path.name} 格式无效") from exc
         snapshot = self._select(routes, run_dir=path.parent)
         if snapshot._manifest() != manifest:
-            raise ToolSnapshotError("tools.json 与已注册的工具版本或 Input Schema 不一致")
+            raise ToolSnapshotError(f"{path.name} 与已注册的工具版本或 Input Schema 不一致")
         return snapshot
