@@ -23,8 +23,8 @@ LLM 输出的分镜 JSON 不可信。本文记录 video-agent 怎样校验它、
 | 层 | 规则 | 实现 |
 | --- | --- | --- |
 | 语法 | 必须是合法 JSON | `model_validate_json`，错误路径记为 `$` |
-| 字段 | `seconds`、`shot`、`total_seconds` 为严格正整数；`title`、`narration`、`visual` 去空白后非空；`shots` 至少一镜；`extra="forbid"` | Pydantic `Field` / `StringConstraints` / `ConfigDict` |
-| 业务 | 各镜秒数之和 = 声明总时长 = 外部目标时长；每镜旁白 ≤ 4.5 字/秒（含标点）；镜头编号从 1 连续 | `model_validator(mode="after")`，一次收集全部业务错误 |
+| 字段 | `shot`、`seconds`、`total_seconds` 为严格整数。文本字段去空白后非空，`style` 为必填的全片画风。`shots` 至少一镜，`extra="forbid"` | Pydantic `Field` / `StringConstraints` / `ConfigDict` |
+| 业务 | 各镜秒数之和等于声明时长和目标时长。每镜按 `MAX_NARRATION_RATE` 计算字符上限，含标点。镜头编号从 1 连续。 | `model_validator(mode="after")` 一次收集全部业务错误 |
 
 字段层有错时，业务校验不执行。在坏数据上跑业务规则会产生连锁假错误（例如 `seconds=0` 导致除零，一镜秒数错又引出总时长不符），所以选择分层短路，代价是可能多一轮修复。
 

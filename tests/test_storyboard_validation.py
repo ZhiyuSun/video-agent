@@ -76,14 +76,14 @@ class StoryboardValidationTest(unittest.TestCase):
 
     def test_narration_limit_rounds_down_and_counts_trimmed_text(self):
         shot = {"shot": 1, "seconds": 3, "visual": "自行车转弯", "narration": ""}
-        payload = {"title": "自行车", "total_seconds": 3, "shots": [shot]}
+        payload = {"title": "自行车", "style": BICYCLE["style"], "total_seconds": 3, "shots": [shot]}
 
-        shot["narration"] = "  " + "字" * 13 + "\n"
+        shot["narration"] = "  " + "字" * 10 + "\n"
         self.assertTrue(validate_storyboard(json.dumps(payload), 3).valid)
 
         shot["narration"] = "  " + "字" * 17 + "。\n"
         result = validate_storyboard(json.dumps(payload), 3)
-        expected_message = "本镜 3 秒最多 13 字（含标点），当前 18 字，需删 5 字，不要改 seconds"
+        expected_message = "本镜 3 秒最多 10 字（含标点），当前 18 字，需删 8 字，不要改 seconds"
         self.assertEqual(result.issues, [{
             "path": "shots.0.narration",
             "code": "narration_too_fast",
@@ -93,7 +93,7 @@ class StoryboardValidationTest(unittest.TestCase):
 
     def test_decimal_rate_does_not_lose_a_character_to_binary_rounding(self):
         shot = {"shot": 1, "seconds": 10, "visual": "自行车转弯", "narration": "字" * 43}
-        payload = {"title": "自行车", "total_seconds": 10, "shots": [shot]}
+        payload = {"title": "自行车", "style": BICYCLE["style"], "total_seconds": 10, "shots": [shot]}
 
         with patch("schemas.MAX_NARRATION_RATE", Decimal("4.3")):
             self.assertTrue(validate_storyboard(json.dumps(payload), 10).valid)
@@ -108,6 +108,13 @@ class StoryboardValidationTest(unittest.TestCase):
         self.assertEqual(result.issues, [])
         self.assertIsInstance(result.storyboard, Storyboard)
         self.assertEqual(result.storyboard.model_dump(), BICYCLE)
+
+    def test_style_must_be_present_and_non_empty(self):
+        payload = dict(BICYCLE)
+        del payload["style"]
+        self.assert_invalid(json.dumps(payload), [("style", "missing")])
+        payload["style"] = "  "
+        self.assert_invalid(json.dumps(payload), [("style", "string_too_short")])
 
     def test_invalid_target_is_a_caller_error(self):
         raw = json.dumps(BICYCLE, ensure_ascii=False)

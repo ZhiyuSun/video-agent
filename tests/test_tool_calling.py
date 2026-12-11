@@ -22,7 +22,7 @@ class ToolCallingTests(TestCase):
     def setUp(self):
         run_dir = Path(self.enterContext(TemporaryDirectory())).resolve()
         storyboard = Storyboard.model_validate({
-            "title": "自行车", "total_seconds": 4,
+            "title": "自行车", "style": "蓝灰色线描，柔和侧光，主体居中。", "total_seconds": 4,
             "shots": [
                 {"shot": number, "narration": "骑车。", "visual": "自行车", "seconds": 2}
                 for number in (1, 2)
@@ -231,7 +231,7 @@ class ToolCallingTests(TestCase):
             result = runtime.invoke(snapshot, ToolCall("call-1", name, arguments), ctx)
             self.assertFalse(result["is_error"])
             self.assertNotIn("internal-trace", result["content"])
-        image_client.generate.assert_called_once_with("改画面", seed=2)
+        image_client.generate.assert_called_once_with(f"{ctx.storyboard.style}\n改画面\n画面中不要出现任何文字。", seed=1)
         voice_client.synthesize.assert_called_once_with("改旁白。", voice_id=VOICE_ID)
         self.assertEqual((ctx.run_dir / "images/shot_02.png").read_bytes(), b"png")
         self.assertEqual((ctx.run_dir / "audio/shot_02.mp3").read_bytes(), b"mp3")

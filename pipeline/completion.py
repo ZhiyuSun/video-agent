@@ -39,7 +39,7 @@ def _digest(content: bytes) -> str:
 
 
 def storyboard_sha256(storyboard: Storyboard) -> str:
-    return _digest(storyboard.model_dump_json().encode("utf-8"))
+    return _digest(storyboard.model_dump_json(exclude_unset=True).encode("utf-8"))
 
 
 def file_sha256(path: Path) -> str | None:

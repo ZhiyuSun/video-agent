@@ -23,6 +23,7 @@ from tools.tts import MODEL as VOICE_MODEL
 from tools.tts import GeneratedSpeech, TTSToolError, VoiceMetadata, VoiceTaskError, async_voice_payload, voice_payload
 
 VOICE_ID = "Chinese (Mandarin)_Lyrical_Voice"
+IMAGE_SEED = 1
 
 
 class GenerateShotImageInput(ShotInput):
@@ -65,31 +66,34 @@ class RenderVideoOutput(ToolSchema):
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+def _directed_image_prompt(args: GenerateShotImageInput, ctx: ExecutionContext) -> str:
+    return run_redactor()(f"{ctx.storyboard.style}\n{args.prompt}\n画面中不要出现任何文字。")
+
+
 def generate_shot_image(
     args: GenerateShotImageInput, ctx: ExecutionContext, *, hit: tuple[bytes, ImageMetadata] | None = None,
 ) -> dict[str, object]:
     client = ctx.image_client
-    seed = args.shot
     relative_path = f"images/shot_{args.shot:02d}.png"
     path = ctx.path(relative_path)
     manifest = ctx.path("images.json")
     render_manifest = ctx.path("render.json")
     path.parent.mkdir(exist_ok=True)
-    record = {"shot": args.shot, "prompt": args.prompt}
+    prompt = _directed_image_prompt(args, ctx)
+    record = {"shot": args.shot, "prompt": prompt}
 
     try:
         if hit is None:
             if client is None:
                 raise ImageToolError(code="config_missing")
-            prompt = run_redactor()(args.prompt)
-            result = client.generate(prompt, seed=seed)
+            result = client.generate(prompt, seed=IMAGE_SEED)
             if ctx.media_cache is not None:
-                ctx.media_cache.store("image", image_payload(prompt, seed=seed), CacheEntry[ImageMetadata], result)
+                ctx.media_cache.store("image", image_payload(prompt, seed=IMAGE_SEED), CacheEntry[ImageMetadata], result)
             content, metadata = result.content, result.metadata
         else:
             content, metadata = hit
     except ImageToolError as exc:
-        metadata = exc.metadata or ImageMetadata(model=IMAGE_MODEL, seed=seed, trace_id=exc.trace_id)
+        metadata = exc.metadata or ImageMetadata(model=IMAGE_MODEL, seed=IMAGE_SEED, trace_id=exc.trace_id)
         record.update(
             status="failed", path=None, error_code=exc.code, provider_code=exc.provider_code,
             http_status=exc.http_status, **asdict(metadata),
@@ -212,8 +216,8 @@ def render_video(args: RenderVideoInput, ctx: ExecutionContext) -> dict[str, obj
 
 def _cached_image(args: GenerateShotImageInput, ctx: ExecutionContext):
     if ctx.media_cache is not None:
-        prompt = run_redactor()(args.prompt)
-        hit = ctx.media_cache.lookup("image", image_payload(prompt, seed=args.shot), CacheEntry[ImageMetadata])
+        prompt = _directed_image_prompt(args, ctx)
+        hit = ctx.media_cache.lookup("image", image_payload(prompt, seed=IMAGE_SEED), CacheEntry[ImageMetadata])
         if hit is not None:
             return partial(generate_shot_image, args, ctx, hit=hit)
     return None

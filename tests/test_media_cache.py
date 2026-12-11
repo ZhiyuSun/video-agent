@@ -19,7 +19,7 @@ class MediaCacheTests(TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         storyboard = Storyboard.model_validate({
-            "title": "自行车", "total_seconds": 4,
+            "title": "自行车", "style": "蓝灰色线描，柔和侧光，主体居中。", "total_seconds": 4,
             "shots": [
                 {"shot": shot, "visual": "一辆自行车", "narration": "骑车。", "seconds": 2}
                 for shot in (1, 2)
@@ -86,10 +86,16 @@ class MediaCacheTests(TestCase):
                     self.assertEqual(hit["duration_seconds"], 1.95)
                     self.assertEqual(entry["metadata"]["audio_length_ms"], 1950)
 
-    def test_prompt_seed_and_voice_changes_miss(self):
-        for result in (self.image(), self.image("两辆自行车"), self.image(shot=2)):
+    def test_prompt_style_and_voice_changes_miss(self):
+        changed_style = replace(self.ctx, storyboard=self.ctx.storyboard.model_copy(update={"style": "暖色木刻"}))
+        for result in (self.image(), self.image("两辆自行车"), self.image(ctx=changed_style)):
             self.assertFalse(result["cached"])
+        self.assertTrue(self.image(shot=2)["cached"])
         self.assertEqual(self.ctx.image_client.generate.call_count, 3)
+        self.assertEqual({call.kwargs["seed"] for call in self.ctx.image_client.generate.call_args_list}, {1})
+        with patch("toolkit.media.IMAGE_SEED", 10):
+            self.assertFalse(self.image()["cached"])
+            self.assertEqual(self.ctx.image_client.generate.call_args.kwargs["seed"], 10)
         self.assertFalse(self.voice()["cached"])
         with patch("toolkit.media.VOICE_ID", "different-voice"):
             self.assertFalse(self.voice()["cached"])

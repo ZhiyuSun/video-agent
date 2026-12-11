@@ -23,7 +23,7 @@ class ToolGovernanceTests(TestCase):
         run = root / "run"
         run.mkdir()
         storyboard = Storyboard.model_validate({
-            "title": "自行车", "total_seconds": 2,
+            "title": "自行车", "style": "蓝灰色线描，柔和侧光，主体居中。", "total_seconds": 2,
             "shots": [{"shot": 1, "visual": "自行车", "narration": "骑车。", "seconds": 2}],
         }, context={"target_seconds": 2})
         image = Mock()
@@ -154,7 +154,7 @@ class ToolGovernanceTests(TestCase):
 
         image_record, = json.loads((self.ctx.run_dir / "images.json").read_text())["shots"]
         self.assertEqual(image_record["trace_id"], "trace-[已隐藏]")
-        self.assertEqual(image_record["prompt"], "素材 [已隐藏] [已隐藏]")
+        self.assertEqual(image_record["prompt"], f"{self.ctx.storyboard.style}\n素材 [已隐藏] [已隐藏]\n画面中不要出现任何文字。")
         render_record = json.loads((self.ctx.run_dir / "render.json").read_text())
         self.assertEqual(render_record["error_code"], "verify_failed")
         self.assertEqual(self.audit()[-2]["name"], "unknown-[已隐藏]")

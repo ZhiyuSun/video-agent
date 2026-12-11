@@ -13,7 +13,8 @@ from PIL import Image
 
 from agent.loop_guard import LoopGuard
 from llm_types import ModelCallError
-from pipeline.completion import check_completion
+from pipeline.artifacts import read_storyboard
+from pipeline.completion import check_completion, storyboard_sha256
 from pipeline.render import call_render_video
 from pipeline.review import main, review_run
 from schemas import Storyboard
@@ -42,13 +43,26 @@ def _png(color):
 
 
 class ReviewTests(TestCase):
+    def test_legacy_read_preserves_the_completion_hash(self):
+        legacy = {
+            "title": "旧分镜",
+            "shots": [{"shot": 1, "narration": "前轮转向了。", "visual": "车轮", "seconds": 1}],
+            "total_seconds": 1,
+        }
+        content = json.dumps(legacy, ensure_ascii=False, separators=(",", ":"))
+        (self.run_dir / "legacy.json").write_text(content, encoding="utf-8")
+        storyboard = read_storyboard(self.run_dir, filename="legacy.json")
+        self.assertTrue(storyboard.style)
+        self.assertEqual(storyboard_sha256(storyboard), hashlib.sha256(content.encode("utf-8")).hexdigest())
+
     def setUp(self):
         self.run_dir = Path(self.enterContext(TemporaryDirectory()))
         data = {
             "title": "骑车",
+            "style": "蓝灰色线描，柔和侧光，主体居中。",
             "total_seconds": 8,
             "shots": [
-                {"shot": 1, "seconds": 4, "narration": "自行车靠陀螺效应保持平衡。", "visual": "转动的车轮"},
+                {"shot": 1, "seconds": 4, "narration": "车靠陀螺效应保持平衡。", "visual": "转动的车轮"},
                 {"shot": 2, "seconds": 4, "narration": "骑手调整车把。", "visual": "车把特写"},
             ],
         }

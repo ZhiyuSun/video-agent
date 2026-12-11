@@ -31,7 +31,7 @@ def _storyboard(run_dir, narrations=("骑车。",)):
         {"shot": index, "visual": "自行车", "narration": narration, "seconds": 2}
         for index, narration in enumerate(narrations, start=1)
     ]
-    data = {"title": "自行车", "total_seconds": 2 * len(shots), "shots": shots}
+    data = {"title": "自行车", "style": "蓝灰色线描，柔和侧光，主体居中。", "total_seconds": 2 * len(shots), "shots": shots}
     (run_dir / "storyboard.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     return read_storyboard(run_dir)
 

@@ -30,7 +30,7 @@ class PipelineVoiceTests(TestCase):
     def setUp(self):
         self.run_dir = Path(self.enterContext(TemporaryDirectory()))
         storyboard = {
-            "title": "自行车", "total_seconds": 3,
+            "title": "自行车", "style": "蓝灰色线描，柔和侧光，主体居中。", "total_seconds": 3,
             "shots": [{"shot": 1, "visual": "一辆自行车", "narration": TEXT, "seconds": 3}],
         }
         (self.run_dir / "storyboard.json").write_text(json.dumps(storyboard), encoding="utf-8")

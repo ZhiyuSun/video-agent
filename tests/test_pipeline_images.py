@@ -14,6 +14,8 @@ from tools.image import MiniMaxImageTool
 
 CDN_URL = "https://cdn.example.test/shot.jpg"
 PROMPT = "一辆自行车在空旷路面上平稳前行。"
+STYLE = "蓝灰色线描，柔和侧光，主体居中。"
+DIRECTED_PROMPT = f"{STYLE}\n{PROMPT}\n画面中不要出现任何文字。"
 
 
 def _generated_response():
@@ -29,7 +31,7 @@ class PipelineImagesTests(TestCase):
     def setUp(self):
         self.run_dir = Path(self.enterContext(TemporaryDirectory()))
         storyboard = {
-            "title": "自行车", "total_seconds": 3,
+            "title": "自行车", "style": STYLE, "total_seconds": 3,
             "shots": [{"shot": 1, "visual": PROMPT, "narration": "稳稳前行。", "seconds": 3}],
         }
         (self.run_dir / "storyboard.json").write_text(json.dumps(storyboard), encoding="utf-8")
@@ -64,7 +66,7 @@ class PipelineImagesTests(TestCase):
                 self.assertEqual(str(request.url), "https://api.minimaxi.com/v1/image_generation")
                 self.assertEqual(request.headers["Authorization"], "Bearer test-key")
                 self.assertEqual(json.loads(request.content), {
-                    "model": "image-01", "prompt": PROMPT, "seed": 1, "n": 1,
+                    "model": "image-01", "prompt": DIRECTED_PROMPT, "seed": 1, "n": 1,
                     "response_format": "url", "aspect_ratio": "16:9",
                 })
                 return _generated_response()
@@ -76,7 +78,7 @@ class PipelineImagesTests(TestCase):
         self.assertEqual(exit_code, 0)
         self.assertEqual([request.method for request in self.requests], ["POST", "GET"])
         self.assertEqual(record, {
-            "shot": 1, "prompt": PROMPT, "seed": 1, "model": "image-01",
+            "shot": 1, "prompt": DIRECTED_PROMPT, "seed": 1, "model": "image-01",
             "trace_id": "trace-1", "cost": 0.025, "currency": "CNY", "status": "success",
             "path": "images/shot_01.png",
         })

@@ -13,7 +13,7 @@ from agent.storyboard_prompt import _ENVIRONMENT, render_storyboard_prompt
 
 class StoryboardPromptTest(unittest.TestCase):
     def test_missing_topic_raises_undefined_error(self):
-        template = _ENVIRONMENT.get_template("v1.j2").make_module({"target_seconds": 3})
+        template = _ENVIRONMENT.get_template("v2.j2").make_module({"target_seconds": 3})
 
         with self.assertRaisesRegex(UndefinedError, "'topic' is undefined"):
             template.user()
@@ -43,10 +43,21 @@ class StoryboardPromptTest(unittest.TestCase):
         prompt = render_storyboard_prompt("自行车", 3)
 
         self.assertEqual(prompt, render_storyboard_prompt("自行车", 3))
-        self.assertEqual(prompt.version, "v1")
+        self.assertEqual(prompt.version, "v2")
         self.assertRegex(prompt.fingerprint, r"^[0-9a-f]{64}$")
         self.assertNotEqual(prompt.fingerprint, render_storyboard_prompt("汽车", 3).fingerprint)
         self.assertNotEqual(prompt.fingerprint, render_storyboard_prompt("自行车", 4).fingerprint)
+        baseline = render_storyboard_prompt("自行车", 3, version="v1")
+        self.assertEqual(baseline.version, "v1")
+        self.assertNotEqual(prompt.fingerprint, baseline.fingerprint)
+        self.assertEqual(prompt.user, baseline.user)
+
+    def test_v2_includes_directing_rules_and_required_style(self):
+        system = render_storyboard_prompt("冰为什么浮在水上？", 50).system["content"]
+        for requirement in ("第 1 镜最多 3 秒", "钩子 → 现象 → 原理 → 后果 → 收尾呼应开头",
+                            "全片 6 到 8 镜", "visual 只给一个", "不能要求出现文字、字母或数字"):
+            self.assertIn(requirement, system)
+        self.assertIn("style", schemas.Storyboard.model_json_schema()["required"])
 
     def test_narration_budget_uses_the_schema_rate(self):
         rate = schemas.MAX_NARRATION_RATE
