@@ -16,7 +16,8 @@ from pydantic_core import InitErrorDetails, PydanticCustomError
 
 
 NonEmptyText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-MAX_NARRATION_RATE = Decimal("4.5")
+# 旧 run 中 12 段去重配音的实测中位数为 3.47 字/秒，含标点。
+MAX_NARRATION_RATE = Decimal("3.4")
 
 
 def is_valid_target_seconds(target_seconds: object) -> bool:
@@ -44,6 +45,7 @@ class Storyboard(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     title: NonEmptyText = Field(description="视频标题，概括用户指定的主题，不能为空。")
+    style: NonEmptyText = Field(description="全片共用的画风，写明画种、色调、光线和构图。", max_length=300)
     shots: list[Shot] = Field(min_length=1, description="按播放顺序排列的分镜，至少包含一镜。")
     total_seconds: int = Field(
         strict=True,
@@ -86,7 +88,7 @@ class Storyboard(BaseModel):
             # 字段校验已去掉首尾空白。
             narration_length = len(shot.narration)
             max_chars = max_narration_chars(shot.seconds)
-            if narration_length > max_chars:
+            if narration_length > max_chars and not info.context.get("legacy_artifact"):
                 errors.append({
                     "type": PydanticCustomError(
                         "narration_too_fast",

@@ -54,7 +54,7 @@ class CLIRunTest(unittest.TestCase):
         self.assertEqual(run["status"], status)
         self.assertEqual(run["target_seconds"], TARGET_SECONDS)
         self.assertEqual(run["model"], model)
-        self.assertEqual(run["prompt_version"], "v1")
+        self.assertEqual(run["prompt_version"], "v2")
         self.assertRegex(run["prompt_fingerprint"], r"^[0-9a-f]{64}$")
         self.assertTrue(run["started_at"].endswith("+00:00"))
         self.assertEqual(run["max_seconds"], 180)

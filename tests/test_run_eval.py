@@ -20,6 +20,7 @@ from tests.test_llm_runtime import DEEPSEEK_USAGE, chat_response, mock_transport
 def storyboard_output(seconds: int, narration: str = "水" * 22) -> str:
     return json.dumps({
         "title": "样例",
+        "style": "蓝灰色线描，柔和侧光，主体居中。",
         "total_seconds": seconds,
         "shots": [{"shot": 1, "narration": narration, "visual": "特写", "seconds": seconds}],
     })
@@ -63,7 +64,7 @@ class RunEvalTest(unittest.TestCase):
         self.assertEqual(report["repeat"], 2)
         self.assertEqual(report["thinking"], "disabled")
         self.assertEqual(report["model"], CONFIG["LLM_MODEL"])
-        self.assertEqual(report["prompt_version"], "v1")
+        self.assertEqual(report["prompt_version"], "v2")
         self.assertEqual(len(requests), 15)
         self.assertEqual(waits, [1.0, 2.0, 1.0, 2.0])
         fields = ("scored", "passed", "failed", "first_round_passed", "average_repair_rounds", "execution_failures")
@@ -166,8 +167,8 @@ class RunEvalTest(unittest.TestCase):
         self.assertEqual(trial["outcome"], "failed")
         self.assertEqual(trial["narration_fill"], {
             "narration_chars": 1,
-            "max_chars": 36,
-            "fill_ratio": 1 / 36,
+            "max_chars": 27,
+            "fill_ratio": 1 / 27,
             "min_ratio": case.min_narration_fill,
             "passed": False,
         })
@@ -243,7 +244,7 @@ class RunEvalTest(unittest.TestCase):
         self.assertFalse(report["completed"])
         self.assertEqual(report["abort_code"], "config_missing")
         self.assertEqual(report["model"], CONFIG["LLM_MODEL"])
-        self.assertEqual(report["prompt_version"], "v1")
+        self.assertEqual(report["prompt_version"], "v2")
         trial, = report["trials"]
         self.assertEqual(trial["outcome"], "execution_failed")
         self.assertEqual(trial["round_error_codes"], [["config_missing"]])

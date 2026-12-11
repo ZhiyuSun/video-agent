@@ -32,6 +32,7 @@ class DiagramTests(TestCase):
         self.run_dir = Path(self.enterContext(TemporaryDirectory())).resolve()
         (self.run_dir / "storyboard.json").write_text(json.dumps({
             "title": "自行车",
+            "style": "蓝灰色线描，柔和侧光，主体居中。",
             "total_seconds": 8,
             "shots": [
                 {"shot": 1, "seconds": 4, "narration": "前轮转向。", "visual": "转向箭头"},

@@ -67,7 +67,9 @@ HTTPX 的读取超时约束等待下一块数据的时间。DeepSeek 等待开�
 
 主备均失败时，上抛最后一条已执行路由的原始错误，较早路由的错误仍保存在 `round_transport`。例如主路由过载且备用路由认证失败时，最终错误码为 `authentication`，评测会中止批次。
 
-`prompt_version` 取首轮分镜模板去掉扩展名后的文件名（如 `v1`）。`prompt_fingerprint` 是首轮 system 和 user 消息按顺序序列化为紧凑 UTF-8 JSON 后的 SHA-256 十六进制值。
+`prompt_version` 取首轮分镜模板去掉扩展名后的文件名，当前默认 `v2`。v2 要求分镜包含全片画风 `style`，并按开场钩子、现象、原理、后果和呼应规划镜头。v1 模板保留供对照。`prompt_fingerprint` 是首轮 system 和 user 消息按顺序序列化为紧凑 UTF-8 JSON 后的 SHA-256 十六进制值。
+
+旁白上限为每秒 3.4 字，含标点和内部空白。这个上限略低于 12 段历史配音去重后的实测中位数 3.47 字/秒。评测和审片返工沿用同一个上限。
 
 运行成功或因已知错误结束时写入 `attempts.json`，保留各轮的校验失败记录。首轮通过时是空数组。
 
@@ -93,8 +95,8 @@ python -m pipeline.images runs/<run_id>
 ```
 
 `MINIMAX_BASE_URL` 默认是国内站 `https://api.minimaxi.com`。使用国际站的 Key 时设成
-`https://api.minimax.io`。命令用每镜的 `visual` 作提示词、镜头编号作 seed，
-逐镜生成 1280×720 的图片，立即下载并转换成 PNG。成品在 `images/shot_01.png`
+`https://api.minimax.io`。每镜用全片 `style`、本镜 `visual` 和「画面中不要出现任何文字」组成提示词，
+并共用相同的 seed。命令逐镜生成 1280×720 的图片，立即下载并转换成 PNG。成品在 `images/shot_01.png`
 等路径，`images.json` 记录每镜的提示词、seed、模型、trace ID、状态以及估算金额
 `cost` 和币种 `currency`。国内站每张 0.025 CNY，国际站每张 0.0035 USD。
 [国内定价](https://platform.minimax.cn/docs/pricing/overview) · [国际定价](https://platform.minimax.io/docs/pricing/overview)

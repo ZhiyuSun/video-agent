@@ -11,22 +11,23 @@ from schemas import Storyboard
 TARGET_SECONDS = 20
 BICYCLE = {
     "title": "为什么自行车骑起来不会倒？",
+    "style": "蓝灰色线描，柔和侧光，主体居中。",
     "shots": [
         {
             "shot": 1,
-            "narration": "自行车一停就容易倒，骑起来为什么能保持平衡？",
+            "narration": "自行车停下容易倒，骑起来为何不倒？",
             "visual": "同一辆自行车，左边停住后倾斜，右边向前行驶。",
             "seconds": 6,
         },
         {
             "shot": 2,
-            "narration": "车身向左倾时，车把也向左转，让车轮回到身体下方。",
+            "narration": "车身左倾，车把左转，车轮回到身体下方。",
             "visual": "正面慢镜头标出车身左倾和前轮左转的方向。",
             "seconds": 7,
         },
         {
             "shot": 3,
-            "narration": "骑车时的一次次微小转向，让车和人重新回到平衡。",
+            "narration": "一次次微小转向，让车和人回到平衡。",
             "visual": "俯视车轮轨迹，放大画出几次小幅转向。",
             "seconds": 7,
         },

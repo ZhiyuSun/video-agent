@@ -81,7 +81,7 @@ def review_run(
     def save_round(storyboard: Storyboard, rounds: list[dict], reason: StopReason | None) -> None:
         nonlocal saved_storyboard
         if storyboard is not saved_storyboard:
-            write_run_record(reviewed_path, redact_text_values(storyboard.model_dump(), redact))
+            write_run_record(reviewed_path, redact_text_values(storyboard.model_dump(exclude_unset=True), redact))
             saved_storyboard = storyboard
         report.update(rounds=rounds, stop_reason=reason)
         report.pop("inflight_voice", None)

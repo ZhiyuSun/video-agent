@@ -34,7 +34,7 @@ class VoiceTaskTests(TestCase):
     def setUp(self):
         self.run_dir = Path(self.enterContext(TemporaryDirectory()))
         (self.run_dir / "storyboard.json").write_text(json.dumps({
-            "title": "自行车", "total_seconds": 3,
+            "title": "自行车", "style": "蓝灰色线描，柔和侧光，主体居中。", "total_seconds": 3,
             "shots": [{"shot": 1, "visual": "自行车", "narration": "自行车平稳前行。", "seconds": 3}],
         }), encoding="utf-8")
         self.calls = []
