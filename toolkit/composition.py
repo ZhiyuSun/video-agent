@@ -9,10 +9,24 @@ from typing import Literal
 from schemas import Storyboard
 from runtime.redaction import run_redactor
 from toolkit.artifacts import read_shot_manifest, write_run_record
-from tools.ffmpeg import FFmpeg, FFmpegError, FFmpegTimeout
+from tools.ffmpeg import FFmpeg, FFmpegError, FFmpegTimeout, SubtitleCue
 
 RENDER_TIMEOUT_SECONDS = 300.0
 RenderStage = Literal["shot_probe", "shot_render", "concat", "verify"]
+
+
+def _sentence_cues(raw: object) -> tuple[SubtitleCue, ...]:
+    if not isinstance(raw, list):
+        return ()
+    cues = []
+    for row in raw:
+        if not isinstance(row, dict):
+            return ()
+        text, start, end = row.get("text"), row.get("start_ms"), row.get("end_ms")
+        if not isinstance(text, str) or not text.strip() or type(start) is not int or type(end) is not int:
+            return ()
+        cues.append(SubtitleCue(run_redactor()(text), Decimal(start) / 1000, Decimal(end) / 1000))
+    return tuple(cues)
 
 
 def render_run(storyboard: Storyboard, *, renderer: FFmpeg, total_timeout: float = RENDER_TIMEOUT_SECONDS) -> dict:
@@ -28,8 +42,10 @@ def render_run(storyboard: Storyboard, *, renderer: FFmpeg, total_timeout: float
     segment_dir.mkdir(exist_ok=True)
     # 逐镜配音可能换过文案，字幕要跟实际保存的旁白一致。
     voice_records = read_shot_manifest(renderer.path_in_run(run_dir / "voice.json"))
-    subtitles = {
-        record["shot"]: record["narration"] for record in voice_records if record["status"] in {"success", "cached"}
+    voices = {record["shot"]: record for record in voice_records if record["status"] in {"success", "cached"}}
+    diagram_shots = {
+        row["shot"] for row in read_shot_manifest(renderer.path_in_run(run_dir / "images.json"))
+        if row.get("source") == "diagram"
     }
     segments = []
     records = []
@@ -46,12 +62,17 @@ def render_run(storyboard: Storyboard, *, renderer: FFmpeg, total_timeout: float
             if not info.has_audio:
                 raise FFmpegError(f"{audio.name} 缺少音频流")
             duration = max(Decimal(shot.seconds), info.duration)
+            voice = voices.get(shot.shot, {})
             stage = "shot_render"
             segment = renderer.render_segment(
                 image_path=run_dir / "images" / f"{name}.png",
                 audio_path=audio,
                 duration=duration,
-                subtitle=redact(subtitles.get(shot.shot, shot.narration)),
+                subtitle=redact(voice.get("narration", shot.narration)),
+                audio_duration=info.duration,
+                shot=shot.shot,
+                diagram=shot.source == "diagram" or shot.shot in diagram_shots,
+                sentence_cues=_sentence_cues(voice.get("subtitles")),
                 output_path=segment_dir / f"{name}.mp4",
                 deadline=deadline,
             )
@@ -63,6 +84,10 @@ def render_run(storyboard: Storyboard, *, renderer: FFmpeg, total_timeout: float
                 "audio_seconds": float(info.duration),
                 "target_seconds": float(duration),
                 "render_seconds": float(segment.duration),
+                "motion": segment.motion,
+                "subtitle_timing": segment.subtitle_timing,
+                "subtitles": [{"text": cue.text, "start_seconds": float(cue.start), "end_seconds": float(cue.end)}
+                              for cue in segment.subtitles],
             })
 
         stage, shot_number = "concat", None

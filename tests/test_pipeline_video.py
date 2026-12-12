@@ -19,7 +19,7 @@ from pipeline.artifacts import read_storyboard
 from toolkit.definition import ExecutionContext
 from toolkit.media import start_media_run
 from toolkit.runtime import ToolRuntime
-from tools.ffmpeg import FPS, FFmpeg, FFmpegError, FFmpegTimeout, find_cjk_font
+from tools.ffmpeg import FPS, FFmpeg, FFmpegError, FFmpegTimeout, SubtitleCue, _caption_cues, find_cjk_font
 from tools.image import GeneratedImage, ImageMetadata, ImageToolError
 from tools.tts import GeneratedSpeech, TTSToolError, VoiceMetadata
 
@@ -55,6 +55,8 @@ class PipelineRenderTests(TestCase):
         self.audio_duration = "1.750"
         self.final_probe = _probe_json("2.021", "video", "audio")
         self.renderer = FFmpeg(self.run_dir, runner=self.runner, clock=lambda: self.now)
+        font = ImageFont.load_default(size=40)
+        self.enterContext(patch("tools.ffmpeg.ImageFont.truetype", return_value=font))
 
     def runner(self, argv, *, timeout):
         self.assertIsInstance(argv, list)
@@ -103,7 +105,9 @@ class PipelineRenderTests(TestCase):
         self.assertIn(str(folder / "image%.png"), argv)
         self.assertIn("scale=5120:2880", expression)
         self.assertIn(f":d=81:s=1280x720:fps={FPS}", expression)
-        self.assertEqual(argv[argv.index("-af") + 1], "apad")
+        self.assertIn("enable='between(t,0.000000,3.210000)", expression)
+        self.assertIn("fade=t=out:st=2.94:d=0.3", expression)
+        self.assertEqual(argv[argv.index("-af") + 1], "afade=t=in:st=0:d=0.3,afade=t=out:st=2.91:d=0.3,apad")
         self.assertEqual(argv[argv.index("-t") + 1], "3.24")
 
     def test_output_outside_run_is_rejected_before_invoking_ffmpeg(self):
@@ -126,6 +130,38 @@ class PipelineRenderTests(TestCase):
         self.assertEqual(shot["target_seconds"], 2)
         self.assertEqual(shot["render_seconds"], 2)
         self.assertEqual(result["expected_duration_seconds"], 2)
+        self.assertEqual(shot["subtitles"][-1]["end_seconds"], 1.75)
+
+    def test_subtitles_prefer_timestamps_and_split_long_sentences_at_commas(self):
+        font = Mock()
+        font.getlength.side_effect = lambda text: len(text) * 40
+        text = "字" * 18 + "，" + "句" * 17 + "。"
+        cues, source = _caption_cues(text, Decimal(5), font, (
+            SubtitleCue(text, Decimal("0.5"), Decimal(4)),
+        ))
+        self.assertEqual(source, "hybrid")
+        self.assertEqual([cue.text for cue in cues], [text[:19], text[19:]])
+        self.assertEqual((cues[0].start, cues[1].end), (Decimal("0.5"), Decimal(4)))
+        self.assertEqual(cues[0].end, cues[1].start)
+        provider = (SubtitleCue("水。", Decimal("0.1"), Decimal("0.6")),)
+        self.assertEqual(_caption_cues("水。", Decimal(1), font, provider), (provider, "minimax"))
+        cues, source = _caption_cues("一。两字？", Decimal(5), font, ())
+        self.assertEqual(source, "estimated")
+        self.assertEqual([(cue.start, cue.end) for cue in cues], [(Decimal(0), Decimal(2)), (Decimal(2), Decimal(5))])
+
+    def test_motion_rotates_and_consecutive_diagrams_keep_distinct_gentle_cameras(self):
+        self.storyboard = _storyboard(self.run_dir, ("骑车。",) * 6)
+        (self.run_dir / "images.json").write_text(json.dumps({"shots": [
+            {"shot": 5, "source": "diagram"}, {"shot": 6, "source": "diagram"},
+        ]}))
+        self.final_probe = _probe_json("12.021", "video", "audio")
+        result = self.render_with_fake_runner()
+        self.assertEqual([x["motion"] for x in result["shots"]],
+                         ["push_in", "pull_out", "pan_left", "pan_right", "diagram_push_left", "diagram_push_right"])
+        diagrams = [args[args.index("-filter_complex") + 1] for args in self.commands if "-filter_complex" in args][-2:]
+        self.assertTrue(all("pad=5120:2880" in filters for filters in diagrams))
+        self.assertIn("0.016*", diagrams[0])
+        self.assertIn("0.030*", diagrams[1])
 
     def test_longer_audio_duration_is_used_and_rounded_up_to_a_frame(self):
         self.audio_duration = "2.512"
@@ -363,7 +399,7 @@ class VideoCommandTests(TestCase):
 class FFmpegIntegrationTests(TestCase):
     def test_render_and_probe_a_real_two_shot_video(self):
         font = find_cjk_font()
-        narration = "字幕验证。" if font else "Cap."
+        narration = "冰。水？" if font else "A! B?"
         with TemporaryDirectory() as directory:
             run_dir = Path(directory).resolve()
             storyboard = _storyboard(run_dir, (narration, narration))
@@ -408,3 +444,4 @@ class FFmpegIntegrationTests(TestCase):
             manifest = json.loads((run_dir / "render.json").read_text(encoding="utf-8"))
             self.assertEqual(len(manifest["shots"]), 2)
             self.assertEqual(manifest["expected_duration_seconds"], 4)
+            self.assertEqual(len(manifest["shots"][0]["subtitles"]), 2)
