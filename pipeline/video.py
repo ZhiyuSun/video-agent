@@ -8,7 +8,7 @@ from pathlib import Path
 import httpx
 
 from pipeline.artifacts import read_storyboard
-from pipeline.options import add_paid_call_limit
+from pipeline.options import add_bgm_option, add_paid_call_limit
 from pipeline.images import generate_run_images
 from pipeline.render import call_render_video
 from pipeline.voice import add_voice_options, generate_run_voice, print_voice_progress
@@ -29,6 +29,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-cache", action="store_true", help="重新出图和配音，不读写缓存")
     parser.add_argument("--thinking", choices=("enabled", "disabled"), help="示意图代码生成的思考模式")
     add_paid_call_limit(parser)
+    add_bgm_option(parser)
     add_voice_options(parser)
     args = parser.parse_args(argv)
 
@@ -40,7 +41,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         runtime, snapshot = start_media_run(args.run_dir, paid_call_limit=args.paid_call_limit)
-        renderer = FFmpeg(args.run_dir, font_path=args.font)
+        renderer = FFmpeg(args.run_dir, font_path=args.font, bgm_path=args.bgm)
         renderer.check_requirements()
         run_dir = renderer.run_dir
         for name in ("images", "images.json", "audio", "voice.json", "segments", "final.mp4"):

@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 from pipeline.artifacts import read_storyboard
+from pipeline.options import add_bgm_option
 from toolkit.composition import render_run as render_run
 from toolkit.definition import ExecutionContext, ToolCall, ToolResult
 from toolkit.media import start_media_run
@@ -22,6 +23,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dir", type=Path, help="包含 storyboard.json、images 和 audio 的运行目录")
     parser.add_argument("--font", type=Path, help="用于烧录字幕的 CJK 字体文件")
+    add_bgm_option(parser)
     args = parser.parse_args(argv)
 
     try:
@@ -32,7 +34,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         runtime, snapshot = start_media_run(args.run_dir)
-        renderer = FFmpeg(args.run_dir, font_path=args.font)
+        renderer = FFmpeg(args.run_dir, font_path=args.font, bgm_path=args.bgm)
         renderer.check_requirements()
         ctx = ExecutionContext(
             run_id=renderer.run_dir.name, run_dir=renderer.run_dir, storyboard=storyboard, renderer=renderer,

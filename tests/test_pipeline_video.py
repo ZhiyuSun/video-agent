@@ -43,6 +43,13 @@ def _probe_json(duration, *streams):
     })
 
 
+def _loudnorm_json(integrated="-inf"):
+    return json.dumps({
+        "input_i": integrated, "input_lra": "5.10", "input_tp": "-8.00",
+        "input_thresh": "-32.10", "target_offset": "0.10",
+    })
+
+
 class PipelineRenderTests(TestCase):
     def setUp(self):
         self.temp = Path(self.enterContext(TemporaryDirectory())).resolve()
@@ -65,6 +72,8 @@ class PipelineRenderTests(TestCase):
         self.timeouts.append(timeout)
         if argv[0] == "ffprobe":
             stdout = _probe_json(self.audio_duration, "audio") if argv[-1].endswith(".mp3") else self.final_probe
+        elif argv[-1] == "-":
+            return subprocess.CompletedProcess(argv, 0, "", _loudnorm_json())
         else:
             Path(argv[-1]).write_bytes(b"test media")
             stdout = ""
@@ -240,6 +249,32 @@ class PipelineRenderTests(TestCase):
         self.assertEqual(marker["status"], "success")
         self.assertEqual(marker["actual_duration_seconds"], 2.021)
         self.assertEqual(marker["sha256"], hashlib.sha256(final.read_bytes()).hexdigest())
+        self.assertEqual(result["audio_master"], {"target_lufs": -14, "bgm": None})
+
+    def test_music_gain_is_relative_to_the_narration_and_video_is_copied(self):
+        music = self.run_dir / "music.wav"
+        music.touch()
+        measurements = iter(("-20.00", "-8.00", "-19.99"))
+
+        def runner(argv, *, timeout):
+            self.commands.append(argv)
+            if argv[-1] == "-":
+                return subprocess.CompletedProcess(argv, 0, "", _loudnorm_json(next(measurements)))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        renderer = FFmpeg(self.run_dir, bgm_path=music, runner=runner)
+        result = renderer.master_audio(self.run_dir / "joined.mp4", output_path=self.run_dir / "final.mp4",
+                                       duration=Decimal(5))
+        self.assertEqual(result, {"target_lufs": -14, "bgm": {"path": "music.wav", "gain_db": -30.0}})
+        narration, music, analysis, master = self.commands
+        self.assertNotIn("-stream_loop", narration)
+        self.assertEqual(music[music.index("-stream_loop") + 1], "-1")
+        filters = master[master.index("-filter_complex") + 1]
+        self.assertIn("volume=-30.00dB", filters)
+        self.assertIn("amix=inputs=2:duration=first:normalize=0,loudnorm=I=-14", filters)
+        self.assertIn("print_format=json", analysis[analysis.index("-filter_complex") + 1])
+        self.assertIn("measured_I=-19.99", filters)
+        self.assertEqual(master[master.index("-c:v") + 1], "copy")
 
     def test_rerender_uses_narration_from_saved_voice(self):
         for status in ("success", "cached"):
