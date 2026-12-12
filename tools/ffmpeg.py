@@ -22,6 +22,8 @@ HEIGHT = 720
 _SUBTITLE_SIZE = 40
 _SUBTITLE_WIDTH = WIDTH - 160
 _FADE_SECONDS = Decimal("0.3")
+TARGET_LUFS = -14
+_BGM_OFFSET_LU = Decimal(18)
 _DURATION_TOLERANCE = Decimal("0.3")
 _CJK_FONT_PATHS = (
     Path("/System/Library/Fonts/Hiragino Sans GB.ttc"),
@@ -189,11 +191,13 @@ class FFmpeg:
         run_dir: Path,
         *,
         font_path: Path | None = None,
+        bgm_path: Path | None = None,
         runner: Callable[..., subprocess.CompletedProcess[str]] = _run_process,
         clock: Callable[[], float] = monotonic,
     ) -> None:
         self.run_dir = run_dir.resolve(strict=True)
         self._font_path = font_path
+        self.bgm_path = self.path_in_run(bgm_path) if bgm_path is not None else None
         self._runner = runner
         self.clock = clock
 
@@ -221,7 +225,9 @@ class FFmpeg:
             raise FFmpegTimeout("合成总时限已用完")
         return remaining
 
-    def _run(self, argv: list[str], *, timeout: float, deadline: float | None = None) -> str:
+    def _run(
+        self, argv: list[str], *, timeout: float, deadline: float | None = None, stderr: bool = False,
+    ) -> str:
         if deadline is not None:
             timeout = min(timeout, self.time_remaining(deadline))
         try:
@@ -234,7 +240,7 @@ class FFmpeg:
             raise FFmpegError(f"{argv[0]} 退出码 {exc.returncode}：{detail}") from exc
         except OSError as exc:
             raise FFmpegError(f"无法执行 {argv[0]}：{exc.strerror or exc}") from exc
-        return completed.stdout
+        return completed.stderr if stderr else completed.stdout
 
     def probe(self, path: Path, *, deadline: float | None = None) -> MediaInfo:
         source = self.path_in_run(path)
@@ -348,3 +354,72 @@ class FFmpeg:
         if abs(info.duration - expected_duration) > _DURATION_TOLERANCE:
             raise FFmpegError(f"成片时长 {info.duration} 秒，与渲染计划 {expected_duration} 秒相差超过 0.3 秒")
         return info
+
+    def _integrated_loudness(
+        self, path: Path, duration: Decimal, *, loop: bool, deadline: float | None,
+    ) -> Decimal:
+        input_options = ["-stream_loop", "-1"] if loop else []
+        stats = self._loudnorm_stats([
+            "-protocol_whitelist", "file", *input_options,
+            "-t", f"{duration:f}", "-i", str(path), "-map", "0:a:0",
+            "-af", "aformat=channel_layouts=stereo,loudnorm=print_format=json",
+        ], deadline=deadline)
+        return stats["input_i"]
+
+    def _loudnorm_stats(self, args: list[str], *, deadline: float | None) -> dict[str, Decimal]:
+        log = self._run([
+            "ffmpeg", "-hide_banner", "-nostdin", *args, "-f", "null", "-",
+        ], timeout=120, deadline=deadline, stderr=True)
+        keys = ("input_i", "input_lra", "input_tp", "input_thresh", "target_offset")
+        try:
+            result = json.loads(log[log.rfind("{"):log.rfind("}") + 1])
+            return {key: Decimal(result[key]) for key in keys}
+        except (KeyError, TypeError, ValueError, InvalidOperation) as exc:
+            raise FFmpegError("无法读取 loudnorm 音轨测量结果") from exc
+
+    def master_audio(
+        self, source: Path, *, output_path: Path, duration: Decimal, deadline: float | None = None,
+    ) -> dict:
+        source = self.path_in_run(source)
+        output = self.path_in_run(output_path)
+        normalizer = f"loudnorm=I={TARGET_LUFS}:TP=-1.5:LRA=11"
+        inputs = ["-protocol_whitelist", "file", "-i", str(source)]
+        mix = ""
+        record: dict = {"target_lufs": TARGET_LUFS, "bgm": None}
+        if self.bgm_path is not None:
+            bgm = self.bgm_path
+            if not bgm.is_file():
+                raise FFmpegError("找不到 BGM 音频文件")
+            narration = self._integrated_loudness(source, duration, loop=False, deadline=deadline)
+            music = self._integrated_loudness(bgm, duration, loop=True, deadline=deadline)
+            gain = narration - music - _BGM_OFFSET_LU if narration.is_finite() and music.is_finite() else -_BGM_OFFSET_LU
+            record["bgm"] = {"path": bgm.relative_to(self.run_dir).as_posix(), "gain_db": float(gain)}
+            inputs.extend(["-protocol_whitelist", "file", "-stream_loop", "-1", "-i", str(bgm)])
+            mix = (
+                f"[1:a:0]atrim=duration={duration:f},aformat=channel_layouts=stereo,volume={gain:f}dB,"
+                f"{_fades(duration, audio=True)}[music];"
+                "[0:a:0][music]amix=inputs=2:duration=first:normalize=0,"
+            )
+
+        def audio_filters(options: str) -> list[str]:
+            if mix:
+                return ["-filter_complex", f"{mix}{options}[master]", "-map", "[master]"]
+            return ["-af", options, "-map", "0:a:0"]
+
+        # 先测整片混音，再用测得的参数做一次最终标准化。无声片段没有可用的增益。
+        stats = self._loudnorm_stats([
+            *inputs, *audio_filters(f"{normalizer}:print_format=json"), "-t", f"{duration:f}",
+        ], deadline=deadline)
+        if all(value.is_finite() for value in stats.values()):
+            normalizer += (
+                f":measured_I={stats['input_i']:f}:measured_LRA={stats['input_lra']:f}"
+                f":measured_TP={stats['input_tp']:f}:measured_thresh={stats['input_thresh']:f}"
+                f":offset={stats['target_offset']:f}"
+            )
+        self._run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+            *inputs, "-map", "0:v:0", *audio_filters(normalizer), "-c:v", "copy",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+            "-t", f"{duration:f}", "-movflags", "+faststart", "-f", "mp4", str(output),
+        ], timeout=120, deadline=deadline)
+        return record

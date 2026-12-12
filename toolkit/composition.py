@@ -12,7 +12,7 @@ from toolkit.artifacts import read_shot_manifest, write_run_record
 from tools.ffmpeg import FFmpeg, FFmpegError, FFmpegTimeout, SubtitleCue
 
 RENDER_TIMEOUT_SECONDS = 300.0
-RenderStage = Literal["shot_probe", "shot_render", "concat", "verify"]
+RenderStage = Literal["shot_probe", "shot_render", "concat", "audio_master", "verify"]
 
 
 def _sentence_cues(raw: object) -> tuple[SubtitleCue, ...]:
@@ -94,7 +94,10 @@ def render_run(storyboard: Storyboard, *, renderer: FFmpeg, total_timeout: float
         expected = sum((segment.duration for segment in segments), Decimal(0))
         with TemporaryDirectory(prefix=".final-", dir=run_dir) as scratch:
             candidate = Path(scratch) / "final.mp4"
-            renderer.concat(segments, output_path=candidate, deadline=deadline)
+            joined = Path(scratch) / "joined.mp4"
+            renderer.concat(segments, output_path=joined, deadline=deadline)
+            stage = "audio_master"
+            audio_master = renderer.master_audio(joined, output_path=candidate, duration=expected, deadline=deadline)
             stage = "verify"
             actual = renderer.verify_final(candidate, expected_duration=expected, deadline=deadline)
             with candidate.open("rb") as file:
@@ -124,6 +127,7 @@ def render_run(storyboard: Storyboard, *, renderer: FFmpeg, total_timeout: float
         "shots": records,
         "expected_duration_seconds": float(expected),
         "actual_duration_seconds": float(actual.duration),
+        "audio_master": audio_master,
         "sha256": sha256,
     }
     write_run_record(manifest_path, result)
