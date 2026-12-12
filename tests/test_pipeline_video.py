@@ -363,7 +363,7 @@ class VideoCommandTests(TestCase):
 class FFmpegIntegrationTests(TestCase):
     def test_render_and_probe_a_real_two_shot_video(self):
         font = find_cjk_font()
-        narration = "字幕验证。" if font else "Caption."
+        narration = "字幕验证。" if font else "Cap."
         with TemporaryDirectory() as directory:
             run_dir = Path(directory).resolve()
             storyboard = _storyboard(run_dir, (narration, narration))
