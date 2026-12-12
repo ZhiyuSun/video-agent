@@ -170,6 +170,8 @@ def _save_voice(
         delta_seconds=(length_ms - record["storyboard_seconds"] * 1000) / 1000,
         **asdict(metadata),
     )
+    if not metadata.subtitles:
+        record.pop("subtitles")
     if cached:
         record["cost"] = 0.0
     write_shot_record(manifest, record, shot_count=len(ctx.storyboard.shots))

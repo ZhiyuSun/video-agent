@@ -198,7 +198,8 @@ class VoiceTasks:
                 code=exc.code, provider_code=exc.provider_code, http_status=exc.http_status, trace_id=exc.trace_id,
             ) from None
 
-        metadata = VoiceMetadata(MODEL, task.trace_id, length, task.usage_characters, task.cost, task.currency)
+        metadata = VoiceMetadata(MODEL, task.trace_id, length, task.usage_characters, task.cost, task.currency,
+                                 download.subtitles)
         output = publish(GeneratedSpeech(audio, metadata))
         self._update(status="succeeded", audio_sha256=sha256(audio).hexdigest(), audio_length_ms=length)
         self._progress("配音已下载", task.task_id)

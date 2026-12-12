@@ -19,6 +19,9 @@ from tools.process import kill_process_group
 FPS = 25
 WIDTH = 1280
 HEIGHT = 720
+_SUBTITLE_SIZE = 40
+_SUBTITLE_WIDTH = WIDTH - 160
+_FADE_SECONDS = Decimal("0.3")
 _DURATION_TOLERANCE = Decimal("0.3")
 _CJK_FONT_PATHS = (
     Path("/System/Library/Fonts/Hiragino Sans GB.ttc"),
@@ -56,49 +59,111 @@ class MediaInfo:
 
 
 @dataclass(frozen=True)
+class SubtitleCue:
+    text: str
+    start: Decimal
+    end: Decimal
+
+
+@dataclass(frozen=True)
 class Segment:
     path: Path
     duration: Decimal
+    motion: str = ""
+    subtitles: tuple[SubtitleCue, ...] = ()
+    subtitle_timing: str = "estimated"
 
 
 def find_cjk_font() -> Path | None:
     return next((path for path in _CJK_FONT_PATHS if path.is_file()), None)
 
 
-def _wrap_text(text: str, *, draw: ImageDraw.ImageDraw, font: ImageFont.FreeTypeFont) -> str:
+def _split_at(text: str, punctuation: str) -> list[str]:
+    return [part.strip() for part in re.split(f"(?<=[{punctuation}])(?![{punctuation}])", text) if part.strip()]
+
+
+def _caption_lines(sentence: str, font: ImageFont.FreeTypeFont) -> list[str]:
+    if font.getlength(sentence) <= _SUBTITLE_WIDTH:
+        return [sentence]
     lines = []
-    line = ""
-    for char in text:
-        if line and draw.textlength(line + char, font=font) > WIDTH - 160:
-            lines.append(line.rstrip())
-            line = char.lstrip()
-        else:
-            line += char
-    lines.append(line)
-    return "\n".join(lines)
+    for clause in _split_at(sentence, "，,、"):
+        start = 0
+        for end in range(1, len(clause) + 1):
+            if end > start + 1 and font.getlength(clause[start:end]) > _SUBTITLE_WIDTH:
+                lines.append(clause[start:end - 1].strip())
+                start = end - 1
+        lines.append(clause[start:].strip())
+    return [line for line in lines if line]
 
 
-def _subtitle_png(text: str, *, path: Path, font_path: Path) -> None:
+def _caption_cues(
+    text: str, audio_duration: Decimal, font: ImageFont.FreeTypeFont,
+    sentence_cues: tuple[SubtitleCue, ...],
+) -> tuple[tuple[SubtitleCue, ...], str]:
+    def lines_for(text: str) -> list[str]:
+        sentences = _split_at(" ".join(text.split()), "。！？；!?;")
+        return [line for sentence in sentences for line in _caption_lines(sentence, font)]
+
+    def allocate(lines: list[str], start: Decimal, end: Decimal) -> list[SubtitleCue]:
+        chars = sum(map(len, lines))
+        cues = []
+        elapsed = 0
+        for line in lines:
+            before = elapsed
+            elapsed += len(line)
+            cues.append(SubtitleCue(line, start + (end - start) * before / chars,
+                                    start + (end - start) * elapsed / chars))
+        return cues
+
+    if sentence_cues:
+        lines = [lines_for(sentence.text) for sentence in sentence_cues]
+        cues = tuple(
+            cue for sentence, pieces in zip(sentence_cues, lines, strict=True)
+            for cue in allocate(pieces, sentence.start, min(sentence.end, audio_duration))
+        )
+        if all(lines) and all(Decimal(0) <= cue.start < cue.end <= audio_duration
+                        and (i == 0 or cues[i - 1].end <= cue.start) for i, cue in enumerate(cues)):
+            return cues, "minimax" if len(cues) == len(sentence_cues) else "hybrid"
+    return tuple(allocate(lines_for(text), Decimal(0), audio_duration)), "estimated"
+
+
+def _subtitle_png(text: str, *, path: Path, font: ImageFont.FreeTypeFont) -> None:
     with Image.new("RGBA", (WIDTH, HEIGHT)) as overlay:
         draw = ImageDraw.Draw(overlay)
         # 文字仅交给 Pillow 字体渲染，FFmpeg 只接收透明 PNG。
-        subtitle = " ".join(text.split())
-        for size in (44, 36, 30, 24, 18, 14):
-            font = ImageFont.truetype(str(font_path), size)
-            wrapped = _wrap_text(subtitle, draw=draw, font=font)
-            box = draw.multiline_textbbox((0, 0), wrapped, font=font, spacing=8, stroke_width=2)
-            if box[3] - box[1] <= HEIGHT - 120:
-                break
-        else:
-            raise FFmpegError("字幕无法完整放入画面")
-
-        x = (WIDTH - (box[2] - box[0])) / 2 - box[0]
-        y = HEIGHT - 54 - box[3]
-        draw.multiline_text(
-            (x, y), wrapped, align="center", font=font, spacing=8,
-            fill="white", stroke_width=2, stroke_fill="black",
-        )
+        draw.rectangle((0, HEIGHT - 108, WIDTH, HEIGHT - 35), fill=(0, 0, 0, 164))
+        draw.text((WIDTH / 2, HEIGHT - 72), text, anchor="mm", font=font, fill="white",
+                  stroke_width=1, stroke_fill="black")
         overlay.save(path, format="PNG")
+
+
+def _shot_camera(shot: int, diagram: bool, frames: int) -> tuple[str, str]:
+    progress = f"on/{max(frames - 1, 1)}"
+    center_x, center_y = "(iw-iw/zoom)/2", "(ih-ih/zoom)/2"
+    scale = f"scale={WIDTH * 4}:{HEIGHT * 4}:force_original_aspect_ratio=increase,crop={WIDTH * 4}:{HEIGHT * 4}"
+    if diagram:
+        # 留出边缘余量，轻推到末帧仍保住完整的示意图。相邻示意图交替取焦位置。
+        scale = (f"scale={WIDTH * 4 * 96 // 100}:{HEIGHT * 4 * 96 // 100}:force_original_aspect_ratio=decrease,"
+                 f"pad={WIDTH * 4}:{HEIGHT * 4}:(ow-iw)/2:(oh-ih)/2")
+        name, amount, anchor = (
+            ("diagram_push_left", "0.016", "0.42") if shot % 2 else ("diagram_push_right", "0.030", "0.58")
+        )
+        zoom, x = f"1+{amount}*{progress}", f"(iw-iw/zoom)*{anchor}"
+    else:
+        name, zoom, x = (
+            ("push_in", f"1+0.10*{progress}", center_x),
+            ("pull_out", f"1.10-0.10*{progress}", center_x),
+            ("pan_left", "1.08", f"(iw-iw/zoom)*(1-{progress})"),
+            ("pan_right", "1.08", f"(iw-iw/zoom)*{progress}"),
+        )[(shot - 1) % 4]
+    return name, (f"[0:v]{scale},setsar=1,zoompan=z='{zoom}':x='{x}':y='{center_y}':"
+                  f"d={frames}:s={WIDTH}x{HEIGHT}:fps={FPS}[scene]")
+
+
+def _fades(seconds: Decimal, *, audio: bool = False) -> str:
+    fade = min(_FADE_SECONDS, seconds / 2)
+    name = "afade" if audio else "fade"
+    return f"{name}=t=in:st=0:d={fade:f},{name}=t=out:st={seconds - fade:f}:d={fade:f}"
 
 
 def _run_process(argv: list[str], *, timeout: float) -> subprocess.CompletedProcess[str]:
@@ -140,7 +205,7 @@ class FFmpeg:
             raise FFmpegError("请安装 FFmpeg 和 ffprobe")
         font = self._subtitle_font()
         try:
-            ImageFont.truetype(str(font), 44)
+            ImageFont.truetype(str(font), _SUBTITLE_SIZE)
         except OSError as exc:
             raise FFmpegError(f"无法加载字幕字体：{font}") from exc
 
@@ -195,6 +260,10 @@ class FFmpeg:
         duration: Decimal,
         subtitle: str,
         output_path: Path,
+        audio_duration: Decimal | None = None,
+        shot: int = 1,
+        diagram: bool = False,
+        sentence_cues: tuple[SubtitleCue, ...] = (),
         deadline: float | None = None,
     ) -> Segment:
         output = self.path_in_run(output_path)
@@ -206,30 +275,43 @@ class FFmpeg:
         # 向上取整到整帧，避免最后一帧早于旁白结束。
         frames = int((duration * FPS).to_integral_value(rounding=ROUND_CEILING))
         render_duration = Decimal(frames) / FPS
-        filters = (
-            f"[0:v]scale={WIDTH * 4}:{HEIGHT * 4}:force_original_aspect_ratio=increase,"
-            f"crop={WIDTH * 4}:{HEIGHT * 4},setsar=1,"
-            f"zoompan=z='1+0.10*on/{max(frames - 1, 1)}':x='iw/2-iw/zoom/2':"
-            f"y='ih/2-ih/zoom/2':d={frames}:s={WIDTH}x{HEIGHT}:fps={FPS}[scene];"
-            "[scene][2:v]overlay=repeatlast=1[v]"
-        )
+        if audio_duration is None:
+            audio_duration = duration
+        elif not audio_duration.is_finite() or not 0 < audio_duration <= duration:
+            raise FFmpegError("配音时长必须为正且不超过镜头时长")
+        font = ImageFont.truetype(str(self._subtitle_font()), _SUBTITLE_SIZE)
+        subtitles, timing = _caption_cues(subtitle, audio_duration, font, sentence_cues)
+        motion, camera = _shot_camera(shot, diagram, frames)
+        filters = [camera]
+        previous = "scene"
         with TemporaryDirectory(prefix=".shot-", dir=self.run_dir) as scratch:
-            subtitle_path = Path(scratch) / "caption.png"
             candidate = Path(scratch) / "shot.mp4"
-            _subtitle_png(subtitle, path=subtitle_path, font_path=self._subtitle_font())
-            self._run([
+            argv = [
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                 "-protocol_whitelist", "file", "-f", "image2", "-pattern_type", "none", "-i", str(image),
                 "-protocol_whitelist", "file", "-f", "mp3", "-i", str(audio),
-                "-protocol_whitelist", "file", "-f", "image2", "-pattern_type", "none", "-i", str(subtitle_path),
-                "-filter_complex", filters, "-map", "[v]", "-map", "1:a:0", "-af", "apad",
+            ]
+            for number, cue in enumerate(subtitles):
+                subtitle_path = Path(scratch) / f"caption-{number}.png"
+                _subtitle_png(cue.text, path=subtitle_path, font=font)
+                argv.extend(["-protocol_whitelist", "file", "-f", "image2", "-pattern_type", "none",
+                             "-i", str(subtitle_path)])
+                end = f"{cue.end:.6f}"
+                label = f"caption{number}"
+                filters.append(f"[{previous}][{number + 2}:v]overlay=repeatlast=1:"
+                               f"enable='between(t,{cue.start:.6f},{end})*lt(t,{end})'[{label}]")
+                previous = label
+            filters.append(f"[{previous}]{_fades(render_duration)}[v]")
+            self._run([*argv,
+                "-filter_complex", ";".join(filters), "-map", "[v]", "-map", "1:a:0",
+                "-af", f"{_fades(audio_duration, audio=True)},apad",
                 "-t", str(render_duration), "-c:v", "libx264", "-preset", "fast",
                 "-pix_fmt", "yuv420p", "-r", str(FPS),
                 "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
                 "-f", "mp4", str(candidate),
             ], timeout=120, deadline=deadline)
             candidate.replace(output)
-        return Segment(output, render_duration)
+        return Segment(output, render_duration, motion, subtitles, timing)
 
     def concat(self, segments: list[Segment], *, output_path: Path, deadline: float | None = None) -> None:
         output = self.path_in_run(output_path)
