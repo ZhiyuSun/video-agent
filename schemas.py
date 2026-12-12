@@ -1,7 +1,7 @@
 """分镜的数据结构和校验规则。"""
 
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import (
     BaseModel,
@@ -18,6 +18,7 @@ from pydantic_core import InitErrorDetails, PydanticCustomError
 NonEmptyText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 # 旧 run 中 12 段去重配音的实测中位数为 3.47 字/秒，含标点。
 MAX_NARRATION_RATE = Decimal("3.4")
+MAX_DIAGRAM_SHOTS = 2
 
 
 def is_valid_target_seconds(target_seconds: object) -> bool:
@@ -39,6 +40,7 @@ class Shot(BaseModel):
     )
     visual: NonEmptyText = Field(description="本镜的画面描述，写明可见的主体、动作或场景。")
     seconds: int = Field(strict=True, gt=0, description="本镜的播放时长，单位为秒，必须是正整数。")
+    source: Literal["image", "diagram"] = Field(default="image", description="普通画面用 image，原理示意图用 diagram。")
 
 
 class Storyboard(BaseModel):
@@ -68,6 +70,17 @@ class Storyboard(BaseModel):
         target_seconds = info.context["target_seconds"]
         actual_seconds = sum(shot.seconds for shot in self.shots)
         errors: list[InitErrorDetails] = []
+
+        diagram_count = sum(shot.source == "diagram" for shot in self.shots)
+        if diagram_count > MAX_DIAGRAM_SHOTS:
+            errors.append({
+                "type": PydanticCustomError(
+                    "too_many_diagrams", "全片最多 {limit} 镜用 diagram，实际 {actual} 镜，只保留最能说明原理的镜头",
+                    {"limit": MAX_DIAGRAM_SHOTS, "actual": diagram_count},
+                ),
+                "loc": ("shots",),
+                "input": diagram_count,
+            })
 
         if actual_seconds != target_seconds or actual_seconds != self.total_seconds:
             errors.append({

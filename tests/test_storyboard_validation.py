@@ -116,6 +116,16 @@ class StoryboardValidationTest(unittest.TestCase):
         payload["style"] = "  "
         self.assert_invalid(json.dumps(payload), [("style", "string_too_short")])
 
+    def test_shot_source_defaults_to_image_and_limits_diagram_count(self):
+        payload = deepcopy(BICYCLE)
+        payload["shots"][0].pop("source")
+        self.assertEqual(validate_storyboard(json.dumps(payload), TARGET_SECONDS).storyboard.shots[0].source, "image")
+        payload["shots"][0]["source"] = "other"
+        self.assert_invalid(json.dumps(payload), [("shots.0.source", "literal_error")])
+        for shot in payload["shots"]:
+            shot["source"] = "diagram"
+        self.assert_invalid(json.dumps(payload), [("shots", "too_many_diagrams")])
+
     def test_invalid_target_is_a_caller_error(self):
         raw = json.dumps(BICYCLE, ensure_ascii=False)
         with self.assertRaises(TypeError):

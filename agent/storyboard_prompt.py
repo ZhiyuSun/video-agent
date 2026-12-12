@@ -43,6 +43,7 @@ def render_storyboard_prompt(
     template = _ENVIRONMENT.get_template(f"{version}.j2")
     rendered = template.make_module({
         "topic": topic,
+        "max_diagram_shots": schemas.MAX_DIAGRAM_SHOTS,
         "target_seconds": target_seconds,
         "total_max_chars": schemas.max_narration_chars(target_seconds),
         "block_seconds": block_seconds,

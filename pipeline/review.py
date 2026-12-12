@@ -18,13 +18,14 @@ from pipeline.completion import (
     COMPLETION_FILE, REVIEWED_STORYBOARD, CompletionRecord, check_completion, collect_evidence,
     evidence_changes, storyboard_sha256,
 )
+from pipeline.diagram import invoke_shot_diagram
 from pipeline.options import add_paid_call_limit
 from pipeline.render import call_render_video
 from pipeline.voice import print_voice_progress
 from runtime.gateway import ModelGateway
 from runtime.redaction import redact_text_values, run_redactor
 from schemas import Storyboard
-from toolkit.artifacts import write_run_record
+from toolkit.artifacts import read_shot_manifest, write_run_record
 from toolkit.cache import MediaCache, cache_key
 from toolkit.definition import ExecutionContext, ToolCall, ToolResult
 from toolkit.media import VOICE_ID, start_media_run
@@ -74,6 +75,10 @@ def review_run(
         archived = previous.pop("previous_reviews", [])
         report["previous_reviews"] = [*archived, previous]
     saved_storyboard = None
+    # 兼容 3-4 手工画过的旧镜头，分镜没有 source 时也能沿用原画法。
+    diagram_shots = {row["shot"] for row in read_shot_manifest(ctx.path("images.json"))
+                     if row.get("source") == "diagram"}
+    diagram_shots.update(shot.shot for shot in ctx.storyboard.shots if shot.source == "diagram")
 
     def write_report() -> None:
         write_run_record(report_path, redact_text_values(report, redact))
@@ -88,6 +93,13 @@ def review_run(
         write_report()
 
     def execute(decision: RewriteNarration | RewriteVisual, *, task_id: int | None = None) -> dict:
+        if isinstance(decision, RewriteVisual) and decision.shot in diagram_shots:
+            assert saved_storyboard is not None
+            tool_ctx = replace(ctx, storyboard=apply_rewrite(saved_storyboard, decision))
+            return _execution(invoke_shot_diagram(
+                tool_ctx, decision.shot, call_id=f"review-{review_id}-{len(report['rounds']) + 1}",
+                call_model=call_model, runtime=runtime, redact_model=redact,
+            ))
         if isinstance(decision, RewriteNarration):
             name = "synthesize_shot_voice"
             arguments = {"shot": decision.shot, "text": decision.narration}
