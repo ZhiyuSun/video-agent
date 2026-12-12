@@ -19,11 +19,14 @@ def _json(**data):
     return httpx.Response(200, json={"base_resp": {"status_code": 0}, **data})
 
 
-def _tar():
+def _tar(*, subtitles=None):
     output = io.BytesIO()
+    files = [("../../escape.mp3", MP3), ("../../escape.extra", b'{"audio_length":2664}')]
+    if subtitles is not None:
+        files.append(("../../escape.titles", json.dumps(subtitles).encode()))
     with tarfile.open(fileobj=output, mode="w") as archive:
         # 供应商的文件名不参与本地路径计算。
-        for name, body in (("../../escape.mp3", MP3), ("../../escape.extra", b'{"audio_length":2664}')):
+        for name, body in files:
             member = tarfile.TarInfo(name)
             member.size = len(body)
             archive.addfile(member, io.BytesIO(body))
@@ -88,6 +91,24 @@ class VoiceTaskTests(TestCase):
         self.assertEqual(self.tasks()[0]["status"], "succeeded")
         voice = json.loads((self.run_dir / "voice.json").read_text())["shots"][0]
         self.assertEqual((voice["audio_length_ms"], voice["usage_characters"], voice["cost"]), (2664, 15, 0.003))
+
+    def test_async_tar_timestamps_are_recorded_and_bad_timestamps_are_optional(self):
+        subtitles = [
+            {"text": "自行车", "time_begin": 100, "time_end": 1430},
+            {"text": "平稳前行。", "time_begin": 1500, "time_end": 2600},
+        ]
+        response = _tar(subtitles=subtitles)
+        status, _ = self.run_voice([_json(task_id=17), _json(status="success", file_id=19), response])
+        self.assertEqual(status, 0)
+        voice = json.loads((self.run_dir / "voice.json").read_text())["shots"][0]
+        self.assertEqual(voice["subtitles"], [
+            {"text": "自行车", "start_ms": 100, "end_ms": 1430},
+            {"text": "平稳前行。", "start_ms": 1500, "end_ms": 2600},
+        ])
+        with httpx.Client(transport=httpx.MockTransport(lambda _: _tar(subtitles=list(reversed(subtitles))))) as client:
+            result = MiniMaxTTSTool(client=client, api_key="test-key").download(20)
+        self.assertEqual(result.content, MP3)
+        self.assertEqual(result.subtitles, ())
 
     def test_submitting_without_task_id_is_unknown_on_reopen(self):
         self.assertEqual(self.run_voice([KeyboardInterrupt()])[0], 130)

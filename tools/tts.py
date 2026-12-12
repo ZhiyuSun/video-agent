@@ -61,9 +61,17 @@ class VoiceQuery:
 
 
 @dataclass(frozen=True)
+class VoiceSubtitle:
+    text: str
+    start_ms: int
+    end_ms: int
+
+
+@dataclass(frozen=True)
 class DownloadedVoice:
     content: bytes
     audio_length_ms: int | None
+    subtitles: tuple[VoiceSubtitle, ...] = ()
 
 
 def _numeric_id(value: object) -> int | None:
@@ -80,6 +88,7 @@ class VoiceMetadata:
     usage_characters: int | None
     cost: float | None
     currency: Currency | None
+    subtitles: tuple[VoiceSubtitle, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -200,6 +209,25 @@ class MiniMaxTTSTool(MiniMaxClient):
         )
 
 
+def _read_subtitles(body: object) -> tuple[VoiceSubtitle, ...]:
+    if not isinstance(body, list):
+        return ()
+    subtitles = []
+    previous_end = 0
+    for value in body:
+        item = json_object(value)
+        text, start, end = item.get("text"), item.get("time_begin"), item.get("time_end")
+        if (not isinstance(text, str) or not text.strip() or type(start) not in (int, float)
+                or type(end) not in (int, float) or not previous_end <= start < end <= 86_400_000):
+            return ()
+        subtitle = VoiceSubtitle(text.strip(), round(start), round(end))
+        if subtitle.start_ms >= subtitle.end_ms:
+            return ()
+        subtitles.append(subtitle)
+        previous_end = end
+    return tuple(subtitles)
+
+
 def _read_voice_archive(content: bytes) -> DownloadedVoice:
     if len(content) > 32 * 1024 * 1024:
         raise TTSToolError(code="invalid_response")
@@ -208,6 +236,7 @@ def _read_voice_archive(content: bytes) -> DownloadedVoice:
             audio = None
             audio_name = None
             lengths = {}
+            subtitles = {}
             for member in archive:
                 name = PurePosixPath(member.name)
                 if not member.isfile():
@@ -227,9 +256,18 @@ def _read_voice_archive(content: bytes) -> DownloadedVoice:
                             length = None
                     if type(length) is int and length > 0:
                         lengths[name] = length
+                elif name.suffix == ".titles" and 0 < member.size <= 512 * 1024:
+                    with archive.extractfile(member) as source:
+                        try:
+                            cues = _read_subtitles(json.load(source))
+                        except ValueError:
+                            cues = ()
+                    if cues:
+                        subtitles[name] = cues
     except (tarfile.TarError, OSError, EOFError):
         raise TTSToolError(code="invalid_response") from None
     if not audio or not (audio.startswith(b"ID3") or (audio[0] == 255 and len(audio) > 1 and audio[1] & 224 == 224)):
         raise TTSToolError(code="invalid_response")
     assert audio_name is not None
-    return DownloadedVoice(audio, lengths.get(audio_name.with_suffix(".extra")))
+    return DownloadedVoice(audio, lengths.get(audio_name.with_suffix(".extra")),
+                           subtitles.get(audio_name.with_suffix(".titles"), ()))
