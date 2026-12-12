@@ -19,7 +19,7 @@ from pipeline.completion import (
     evidence_changes, storyboard_sha256,
 )
 from pipeline.diagram import invoke_shot_diagram
-from pipeline.options import add_paid_call_limit
+from pipeline.options import add_bgm_option, add_paid_call_limit
 from pipeline.render import call_render_video
 from pipeline.voice import print_voice_progress
 from runtime.gateway import ModelGateway
@@ -176,6 +176,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--thinking", choices=("enabled", "disabled"), help="显式设置审片模型的思考模式")
     parser.add_argument("--no-cache", action="store_true", help="返工时不读写跨运行缓存")
     add_paid_call_limit(parser)
+    add_bgm_option(parser)
     parser.add_argument("--sync-voice", action="store_true", help="在没有异步任务台账的运行中使用同步配音")
     parser.add_argument("--check", action="store_true", help="只校验 completion.json 和当前产物的哈希")
     args = parser.parse_args(argv)
@@ -190,7 +191,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             print("完成记录有效")
             return 0
-        renderer = FFmpeg(args.run_dir, font_path=args.font)
+        renderer = FFmpeg(args.run_dir, font_path=args.font, bgm_path=args.bgm)
         renderer.check_requirements()
         run_dir = renderer.run_dir
         reviewed = renderer.path_in_run(run_dir / REVIEWED_STORYBOARD)
