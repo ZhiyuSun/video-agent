@@ -33,6 +33,17 @@ python -m pipeline.highlights runs/clip-… --thinking disabled
 
 每块提取最多 3 条候选。代码按句子时间验证 15–90 秒的片段，优先保留高分片段并去除时间重叠。同分优先选入选次数少的块，块的入选次数也相同时优先补离已选片段较远的位置。结果按时间写入 `highlights.json`，默认保留至多 5 条，可用 `--limit` 设为 3–5。每块向 `events.jsonl` 追加一条 `highlights.chunk_finished` 事件，附带已知美元费用和未知费用调用数。这个命令只生成候选记录，切片在后续步骤执行。
 
+## 审片与切片
+
+```bash
+python -m pipeline.clips runs/clip-… "/path/to/original.mp4" --thinking disabled
+```
+
+传入生成该 run 字幕的原始视频。审片先读 `highlights.json` 和 `transcript.json`，逐条比较片内字幕与最多 5 句片外前文、3 句片外后文。每条候选最多审 2 轮，调整后的切点需复审通过。被替换的切点以 `superseded` 保存在 `clip_review.json`。
+
+通过后才重新编码到 `clips/clip_01.mp4` 等文件。逐句字幕使用 ASR 的时间戳减去片段起点，烧录时可通过 `--font` 指定 CJK 字体。每条 MP4 都需通过 ffprobe 的音视频流和时长校验，最终 `clips.json` 记录实际切点、计划与实测时长、文件路径和 SHA-256。
+源视频已有烧录字幕时，可传入 `--source-caption-height 92` 先遮挡成片底部 92 像素，再烧录新字幕。
+
 ## 目录
 
 | 路径 | 职责 |
