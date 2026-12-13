@@ -1,0 +1,14 @@
+{
+  "video": "我们什么时候，才能把自己放在第一位？.mp4",
+  "audio_sha256": "ee9f0e8faa825140a25929cb9adb8baa412bb508bfbaca7c662ad6adb7977ad8",
+  "cases": [
+    {"id": "clock-in", "query": "出车祸的女孩躺在地上还想着上班打卡", "start": 53.88, "end": 60.6},
+    {"id": "internal-urgency", "query": "工作没那么赶了，为什么还是下意识逼自己加速？", "start": 277.26, "end": 290.68},
+    {"id": "suffering", "query": "过来人为什么不该要求下一代也吃同样的苦？", "start": 694.8, "end": 705.64},
+    {"id": "kant", "query": "康德讲把人当目的，不要当手段", "start": 944.72, "end": 955.1},
+    {"id": "quit", "query": "为什么不能随便劝工作不开心的人辞职？", "start": 1234.8, "end": 1247.26},
+    {"id": "boundaries", "query": "从拒绝不想去的聚会练习人际边界", "start": 1436.76, "end": 1452.2},
+    {"id": "family", "query": "有家庭的人也该保留自己的独立生活吗？", "start": 1494.86, "end": 1508.1},
+    {"id": "kpi", "query": "别给善待自己设考核，越努力反而越焦虑", "start": 1567.18, "end": 1588.7}
+  ]
+}

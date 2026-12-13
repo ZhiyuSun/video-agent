@@ -43,17 +43,18 @@ def load_prompt():
     return environment.get_template(f"{PROMPT_VERSION}.j2").module
 
 
-def schema_json() -> str:
-    return json.dumps(Candidates.model_json_schema(), ensure_ascii=False, separators=(",", ":"))
+def schema_json(schema: type[Candidates] = Candidates) -> str:
+    return json.dumps(schema.model_json_schema(), ensure_ascii=False, separators=(",", ":"))
 
 
 def validate_candidates(
     raw: str, *,
     chunk: int,
     timestamps: dict[int, tuple[float, float]],
+    schema: type[Candidates] = Candidates,
 ) -> tuple[list[Highlight] | None, list[ValidationIssue]]:
     try:
-        result = Candidates.model_validate_json(_unwrap_json_fence(raw))
+        result = schema.model_validate_json(_unwrap_json_fence(raw))
     except ValidationError as exc:
         return None, [
             {"path": ".".join(map(str, item["loc"])) or "$", "code": item["type"], "message": item["msg"]}

@@ -44,6 +44,27 @@ python -m pipeline.clips runs/clip-… "/path/to/original.mp4" --thinking disabl
 通过后才重新编码到 `clips/clip_01.mp4` 等文件。逐句字幕使用 ASR 的时间戳减去片段起点，烧录时可通过 `--font` 指定 CJK 字体。每条 MP4 都需通过 ffprobe 的音视频流和时长校验，最终 `clips.json` 记录实际切点、计划与实测时长、文件路径和 SHA-256。
 源视频已有烧录字幕时，可传入 `--source-caption-height 92` 先遮挡成片底部 92 像素，再烧录新字幕。
 
+## 定向切片
+
+```bash
+python -m pip install -r requirements-retrieval.txt
+python -m pipeline.clip_query runs/<run_id> "康德讲把人当目的，不要当手段"
+python -m evals.run_retrieval runs/<run_id>
+```
+
+定向切片读取已有的 `transcript.json`。新转写会记录源视频位置，旧 run 可通过
+`--video /path/to/original.mp4` 指定源视频。源视频已有烧录字幕时同样可用 `--source-caption-height`。
+
+字幕按约 40 秒一段、20 秒一步建索引，窗口在句子边界切分。本地 BGE 向量按音轨和转写内容缓存，
+同一份字幕换个主题时只计算新查询的向量。BM25 和余弦相似度各取前 20，由 RRF 合并排名，前 3 个窗口及附近的
+字幕交给模型选段。几十到几百个窗口可用 NumPy 直接计算。片库扩大到跨视频检索、并发查询或增量索引时，
+再根据实测延迟和内存决定是否引入向量索引服务。
+
+模型可返回空候选，此时打印「没找到」。候选须通过原有审片和 ffprobe 验收，结果写到
+`queries/<主题哈希>/`，含 `query.json`、`clip_review.json`、`clips.json` 和通过时的
+`clips/clip_01.mp4`。召回评测使用 `evals/retrieval.json` 中绑定到指定音轨的人工标注，
+取前三个窗口，任一个与标注区间有正时长的交集即为命中。评测不调用聊天模型。
+
 ## 目录
 
 | 路径 | 职责 |
