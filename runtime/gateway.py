@@ -57,7 +57,7 @@ class ModelGateway:
             if fallback != primary:
                 routes.append(fallback)
 
-        routes_by_name = {"storyboard": routes}
+        routes_by_name = {"storyboard": routes, "highlights": routes}
         self._routes = [llm.OpenAIChatModel(thinking=thinking, config=config) for config in routes_by_name[logical_model]]
         self._vision_routes = [
             env.get(name, "").strip().lower() in {"1", "true"}
