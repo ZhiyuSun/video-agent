@@ -12,7 +12,7 @@ from opencc import OpenCC
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from runtime.events import RunEventLog, read_complete_jsonl
-from toolkit.artifacts import write_atomic
+from toolkit.artifacts import write_atomic, write_run_record
 from toolkit.audit import open_audit
 from toolkit.cache import CACHE_ROOT, cache_key
 from tools.asr import SpeechSpan, transcribe_local
@@ -54,6 +54,12 @@ class Transcript(BaseModel):
                 raise ValueError("字幕 ID 必须从 0 连续递增，时间不得重叠")
             previous_end = segment.end
         return self
+
+
+def source_identity(video: Path) -> dict:
+    video = video.expanduser().resolve(strict=True)
+    info = video.stat()
+    return {"path": str(video), "size": info.st_size, "mtime_ns": info.st_mtime_ns}
 
 
 def clip_run_dir(video: Path, *, runs_dir: Path, model: str, language: str) -> Path:
@@ -139,6 +145,8 @@ def transcribe_run(
                 duration = stream.getnframes() / stream.getframerate()
             identity = {"audio_sha256": audio_sha256, "model": model, "language": language}
             cache = cache_root / f"{cache_key(identity)}.json"
+            source = source_identity(video)
+            write_run_record(path("clip_source.json"), source | {"audio_sha256": audio_sha256})
             output = path("transcript.json")
             finished = _load_finished(cache, identity, duration) or _load_finished(output, identity, duration)
             if finished is not None:
