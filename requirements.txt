@@ -6,3 +6,5 @@ Pillow>=11,<13
 matplotlib>=3.9,<4
 opencc-python-reimplemented>=0.1.7,<1
 tokenizers>=0.20,<1
+
+PyYAML>=6,<7

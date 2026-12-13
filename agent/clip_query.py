@@ -11,8 +11,9 @@ from agent.clip_review import TimedSentence
 from agent.highlights import Candidate, Candidates, Highlight, build_repair, schema_json, validate_candidates
 from agent.validated_generation import RoundResult, generate_validated, ignore_round
 from llm_types import Message, ModelCall
+from memory.preferences import ChannelPreferences, NO_PREFERENCES
 
-PROMPT_VERSION = "v1"
+PROMPT_VERSION = "v2"
 
 
 class QueryCandidates(Candidates):
@@ -22,6 +23,7 @@ class QueryCandidates(Candidates):
 def select_clip(
     query: str, segments: Sequence[TimedSentence], windows: list[tuple[int, int]], call_model: ModelCall,
     *, on_round_end: Callable[[int, RoundResult], None] = ignore_round,
+    preferences: ChannelPreferences = NO_PREFERENCES,
 ) -> Highlight | None:
     if not windows:
         return None
@@ -35,13 +37,16 @@ def select_clip(
     ]
     timestamps = {item.id: (item.start, item.end)
                   for first, last in windows for item in segments[first:last + 1]}
+    bounds = preferences.duration
     messages: list[Message] = [
-        {"role": "system", "content": template.system(schema_json(QueryCandidates))},
-        {"role": "user", "content": template.user(escape(query, quote=False), rows)},
+        {"role": "system", "content": template.system(schema_json(QueryCandidates), bounds.min_seconds,
+                                                      bounds.max_seconds, preferences.title_chars)},
+        {"role": "user", "content": template.user(escape(query, quote=False), rows, preferences.prompt_data())},
     ]
 
     def validate(raw: str):
-        results, issues = validate_candidates(raw, chunk=1, timestamps=timestamps, schema=QueryCandidates)
+        results, issues = validate_candidates(raw, chunk=1, timestamps=timestamps,
+                                              schema=QueryCandidates, preferences=preferences)
         if issues or not results:
             return results, issues
         item = results[0]
