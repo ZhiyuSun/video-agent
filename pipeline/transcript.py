@@ -11,7 +11,7 @@ from typing import Protocol
 from opencc import OpenCC
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
-from runtime.events import RunEventLog
+from runtime.events import RunEventLog, read_complete_jsonl
 from toolkit.artifacts import write_atomic
 from toolkit.audit import open_audit
 from toolkit.cache import CACHE_ROOT, cache_key
@@ -61,19 +61,6 @@ def clip_run_dir(video: Path, *, runs_dir: Path, model: str, language: str) -> P
     key = cache_key({"file": str(video), "size": info.st_size, "mtime_ns": info.st_mtime_ns,
                      "model": model, "language": language})
     return runs_dir / f"clip-{key[:20]}"
-
-
-def _complete_lines(path: Path) -> list[bytes]:
-    try:
-        with path.open("r+b") as stream:
-            data = stream.read()
-            # 换行符是提交边界，截掉不完整的尾行后才能继续追加。
-            committed = data.rfind(b"\n") + 1
-            if committed != len(data):
-                stream.truncate(committed)
-            return data[:committed].splitlines()
-    except FileNotFoundError:
-        return []
 
 
 def _load_finished(path: Path, identity: dict[str, str], duration: float) -> Transcript | None:
@@ -139,7 +126,7 @@ def transcribe_run(
     event_path = path("events.jsonl")
     # 同一个 run 的音频、断点和事件由一个进程持有，进程退出时系统释放锁。
     with open_audit(event_path) as event_stream:
-        messages = _complete_lines(event_path)
+        messages = read_complete_jsonl(event_path)
         seq = json.loads(messages[-1])["seq"] + 1 if messages else 0
         events = RunEventLog(event_stream, renderer.run_dir.name, start_seq=seq)
         events.append("run.started", {"video": video.name, "model": model, "language": language})
@@ -166,7 +153,7 @@ def transcribe_run(
                 output.unlink(missing_ok=True)
                 partial.unlink(missing_ok=True)
                 write_atomic(binding, current)
-            segments = [TranscriptSegment.model_validate_json(line) for line in _complete_lines(partial)]
+            segments = [TranscriptSegment.model_validate_json(line) for line in read_complete_jsonl(partial)]
             transcript = Transcript(**identity, segments=segments)
             offset = segments[-1].end if segments else 0.0
             if offset > duration:

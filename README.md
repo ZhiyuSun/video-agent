@@ -21,6 +21,18 @@ python clip_cli.py "/path/to/video.mp4" --model base --language zh
 重跑同一文件、模型和语言会进入同一个 run。程序逐条追加断点，从最后一条完整字幕的结束时间继续识别。
 成功转写按音频哈希、模型和语言缓存在 `cache/transcript/`。命中时写入 `asr.cache_hit` 事件，直接复用结果。
 
+## 长视频高光候选
+
+转写完成并配置 LLM 后，传入已有的 run 目录。
+
+```bash
+python -m pipeline.highlights runs/clip-… --thinking disabled
+```
+
+默认按 3400 token 的输入预算在字幕边界分块，相邻块最多重叠 12 条字幕。可以用 `--budget-tokens` 和 `--overlap-segments` 调整。默认使用 DeepSeek V4 tokenizer，首次下载后保存在 `cache/tokenizers/`。其他路由可通过 `--tokenizer` 指定本地 tokenizer JSON。每块的 `highlights.context/chunk-*.json` 记录字幕 ID 范围、各部分估算 token、校验轮数和 API 用量。超预算的请求直接报错，字幕不会被截断。
+
+每块提取最多 3 条候选。代码按句子时间验证 15–90 秒的片段，优先保留高分片段并去除时间重叠。同分优先选入选次数少的块，块的入选次数也相同时优先补离已选片段较远的位置。结果按时间写入 `highlights.json`，默认保留至多 5 条，可用 `--limit` 设为 3–5。每块向 `events.jsonl` 追加一条 `highlights.chunk_finished` 事件，附带已知美元费用和未知费用调用数。这个命令只生成候选记录，切片在后续步骤执行。
+
 ## 目录
 
 | 路径 | 职责 |
@@ -56,7 +68,7 @@ export LLM_MODEL=...
 
 也可以将这三个变量写进本地 `.env`，用 `set -a; . ./.env; set +a` 导入当前 shell。以 DeepSeek 为例，`LLM_BASE_URL` 为 `https://api.deepseek.com`，`LLM_MODEL` 为 `deepseek-flash`。
 
-设置 `LLM_FALLBACK_MODEL` 可为 `storyboard` 添加一条备用路由。`LLM_FALLBACK_BASE_URL` 和 `LLM_FALLBACK_API_KEY` 可分别覆盖接口和密钥，缺省时继承主路由对应的配置。备用模型未设置时，每轮只调用主路由。备用模型需要支持同样的 Chat Completions 请求参数，包括显式设置的思考模式。
+设置 `LLM_FALLBACK_MODEL` 可为分镜和高光提取添加备用路由。`LLM_FALLBACK_BASE_URL` 和 `LLM_FALLBACK_API_KEY` 可分别覆盖接口和密钥，缺省时继承主路由对应的配置。备用模型未设置时，每轮只调用主路由。备用模型需要支持同样的 Chat Completions 请求参数，包括显式设置的思考模式。
 
 DeepSeek 默认沿用服务端的思考设置。如需指定，可以加 `--thinking enabled` 或 `--thinking disabled`。输出由 agent 校验分镜 JSON 和旁白时长。
 

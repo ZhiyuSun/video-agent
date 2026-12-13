@@ -1,0 +1,262 @@
+"""读取已有字幕，分块提取候选，再按时间重叠去重。"""
+
+import argparse
+import json
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from html import escape
+from pathlib import Path
+
+import httpx
+
+from agent.highlights import (
+    PROMPT_VERSION, Highlight, build_repair, load_prompt, merge_candidates, schema_json, validate_candidates,
+)
+from agent.validated_generation import GenerationCallFailed, GenerationExhausted, RoundResult, generate_validated
+from llm_types import Message, ModelCall, ModelCallError
+from pipeline.transcript import Transcript, TranscriptSegment
+from runtime.events import RunEventLog, read_complete_jsonl
+from runtime.gateway import ModelGateway
+from runtime.pricing import AttemptBilling, CostTotal
+from runtime.token_count import TOKENIZER_NAME, load_token_counter
+from toolkit.artifacts import write_run_record
+from toolkit.audit import open_audit
+from tools.ffmpeg import resolve_run_path
+
+DEFAULT_BUDGET = 3400
+DEFAULT_OVERLAP = 12
+REPAIR_RESERVE = 600
+# 不同路由的消息封装略有区别，给每条消息预留额外空间。
+MESSAGE_OVERHEAD = 8
+TokenCounter = Callable[[str], int]
+
+
+class ContextBudgetExceeded(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Chunk:
+    number: int
+    segments: list[TranscriptSegment]
+    subtitles: str
+    messages: list[Message]
+
+    @property
+    def first_id(self) -> int:
+        return self.segments[0].id
+
+    @property
+    def last_id(self) -> int:
+        return self.segments[-1].id
+
+
+def _subtitle_row(segment: TranscriptSegment) -> str:
+    minutes, seconds = divmod(int(segment.start), 60)
+    return f"[{segment.id}] {minutes:02}:{seconds:02} {escape(' '.join(segment.text.split()), quote=False)}"
+
+
+def _require_budget(tokens: int, budget: int, label: str) -> None:
+    if tokens > budget:
+        raise ContextBudgetExceeded(f"{label} 需要 {tokens} token，预算为 {budget}，已拒绝发送")
+
+
+def _context_parts(
+    messages: list[Message], subtitles: str, wrapper: str, count: TokenCounter,
+) -> dict[str, int]:
+    system, user = messages[0]["content"], messages[1]["content"]
+    assert isinstance(system, str) and isinstance(user, str)
+    parts = {
+        "system_and_schema": count(system),
+        "subtitles": count(subtitles),
+        "user_wrapper": count(wrapper),
+        "message_overhead": MESSAGE_OVERHEAD * len(messages),
+    }
+    # 拼接后的 BPE 计数可能与独立计数不同，取更保守的一侧。
+    parts["user_boundary_adjustment"] = max(0, count(user) - parts["subtitles"] - parts["user_wrapper"])
+    for number, message in enumerate(messages[2:], start=1):
+        value = message["content"]
+        assert isinstance(value, str)
+        parts[f"repair_{number}_{message['role']}"] = count(value)
+    return parts
+
+
+def _plan_chunks(
+    segments: list[TranscriptSegment], count: TokenCounter, *, budget: int, overlap: int,
+    system: str, render_user: Callable[[str], str], wrapper: str,
+) -> list[Chunk]:
+    rows = [_subtitle_row(segment) for segment in segments]
+    row_costs = [count(row + "\n") for row in rows]
+    fixed = count(system) + count(wrapper) + MESSAGE_OVERHEAD * 2
+    for segment, cost in zip(segments, row_costs, strict=True):
+        _require_budget(fixed + cost, budget, f"字幕 [{segment.id}]")
+
+    chunks: list[Chunk] = []
+    start = end = 0
+    while end < len(segments):
+        # 单句可以占用修复预留空间，但绝不超过完整请求预算。
+        target = max(budget - REPAIR_RESERVE, fixed + row_costs[end])
+        start = max(start + 1, end - overlap) if chunks else 0
+        used = sum(row_costs[start:end])
+        while start < end and fixed + used + row_costs[end] > target:
+            used -= row_costs[start]
+            start += 1
+        previous_end = end
+        while end < len(segments) and fixed + used + row_costs[end] <= target:
+            used += row_costs[end]
+            end += 1
+
+        while True:
+            subtitles = "\n".join(rows[start:end])
+            messages: list[Message] = [
+                {"role": "system", "content": system},
+                {"role": "user", "content": render_user(subtitles)},
+            ]
+            tokens = sum(_context_parts(messages, subtitles, wrapper, count).values())
+            if tokens <= budget:
+                break
+            if end > previous_end + 1:
+                end -= 1
+            elif start < previous_end:
+                start += 1
+            else:
+                _require_budget(tokens, budget, f"字幕 [{segments[start].id}]")
+        chunks.append(Chunk(len(chunks) + 1, segments[start:end], subtitles, messages))
+    return chunks
+
+
+def _run_chunk(
+    chunk: Chunk, *, model: ModelCall, count: TokenCounter, wrapper: str, budget: int,
+    billing: Callable[[], list[AttemptBilling]], report_path: Path, events: RunEventLog,
+) -> tuple[list[Highlight], CostTotal]:
+    rounds: list[dict] = []
+    charges: list[AttemptBilling] = []
+
+    def call(messages: list[Message]) -> str:
+        parts = _context_parts(messages, chunk.subtitles, wrapper, count)
+        tokens = sum(parts.values())
+        entry = {"round": len(rounds) + 1, "parts": parts, "total_tokens": tokens, "sent": False}
+        rounds.append(entry)
+        _require_budget(tokens, budget, f"分块 {chunk.number} 第 {len(rounds)} 轮")
+        entry["sent"] = True
+        try:
+            return model(messages)
+        finally:
+            attempts = billing()
+            charges.extend(attempts)
+            entry["billing_attempts"] = [asdict(item) for item in attempts]
+            entry["cost"] = asdict(CostTotal.from_attempts(attempts))
+
+    def end_round(number: int, result: RoundResult) -> None:
+        rounds[number - 1].update(status=result.status, error_codes=result.error_codes)
+
+    timestamps = {segment.id: (segment.start, segment.end) for segment in chunk.segments}
+
+    def validate(raw: str):
+        return validate_candidates(raw, chunk=chunk.number, timestamps=timestamps)
+
+    report = {
+        "chunk": chunk.number,
+        "start_segment_id": chunk.first_id,
+        "end_segment_id": chunk.last_id,
+        "budget_tokens": budget,
+        "rounds": rounds,
+        "status": "failed",
+    }
+    try:
+        results, _ = generate_validated(
+            chunk.messages, call, validate, build_repair, max_repairs=2, output_name="高光候选",
+            on_round_end=end_round,
+        )
+        report.update(status="success", candidates=len(results))
+    except (Exception, KeyboardInterrupt) as exc:
+        report["error_type"] = getattr(getattr(exc, "error", exc), "code", type(exc).__name__)
+        raise
+    finally:
+        cost = CostTotal.from_attempts(charges)
+        report["cost"] = asdict(cost)
+        write_run_record(report_path, report)
+        events.append("highlights.chunk_finished", {
+            key: value for key, value in report.items() if key != "rounds"
+        } | {"model_calls": sum(entry["sent"] for entry in rounds), "context_report": report_path.name})
+    return results, cost
+
+
+def propose_highlights(
+    run_dir: Path, *, call_model: ModelCall, count_tokens: TokenCounter,
+    billing: Callable[[], list[AttemptBilling]] = list, budget: int = DEFAULT_BUDGET,
+    overlap: int = DEFAULT_OVERLAP, limit: int = 5, tokenizer: str | None = None,
+) -> dict:
+    if budget <= 0 or overlap < 0 or not 3 <= limit <= 5:
+        raise ValueError("预算须为正数、重叠须为非负数、候选上限须为 3–5")
+
+    def path(name: str) -> Path:
+        return resolve_run_path(run_dir, run_dir / name)
+
+    run_dir = run_dir.resolve()
+    transcript = Transcript.model_validate_json(path("transcript.json").read_bytes())
+    template = load_prompt()
+    system = template.system(schema_json())
+    wrapper = template.user("")
+    chunks = _plan_chunks(transcript.segments, count_tokens, budget=budget, overlap=overlap,
+                          system=system, render_user=template.user, wrapper=wrapper)
+    event_path = path("events.jsonl")
+    all_candidates: list[Highlight] = []
+    costs: list[CostTotal] = []
+    with open_audit(event_path) as stream:
+        rows = read_complete_jsonl(event_path)
+        next_seq = json.loads(rows[-1])["seq"] + 1 if rows else 0
+        events = RunEventLog(stream, run_dir.name, start_seq=next_seq)
+        context_dir = path("highlights.context")
+        context_dir.mkdir(exist_ok=True)
+        for chunk in chunks:
+            candidates, cost = _run_chunk(
+                chunk, model=call_model, count=count_tokens, wrapper=wrapper, budget=budget, billing=billing,
+                report_path=path(f"highlights.context/chunk-{chunk.number:03}.json"), events=events,
+            )
+            all_candidates.extend(candidates)
+            costs.append(cost)
+
+        output = {
+            "prompt_version": PROMPT_VERSION,
+            "audio_sha256": transcript.audio_sha256,
+            "tokenizer": tokenizer,
+            "budget_tokens": budget,
+            "overlap_segments": overlap,
+            "chunks": len(chunks),
+            "candidate_count_before_merge": len(all_candidates),
+            "cost": asdict(CostTotal.combine(costs)),
+            "highlights": [item.model_dump() for item in merge_candidates(all_candidates, limit)],
+        }
+        write_run_record(path("highlights.json"), output)
+        return output
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="从已有 ASR 字幕提取高光候选")
+    parser.add_argument("run_dir", type=Path)
+    parser.add_argument("--budget-tokens", type=int, default=DEFAULT_BUDGET)
+    parser.add_argument("--overlap-segments", type=int, default=DEFAULT_OVERLAP)
+    parser.add_argument("--limit", type=int, choices=range(3, 6), default=5)
+    parser.add_argument("--tokenizer", type=Path, help="本地 tokenizer.json，默认使用 DeepSeek V4 tokenizer")
+    parser.add_argument("--thinking", choices=("enabled", "disabled"), default="disabled")
+    args = parser.parse_args(argv)
+    try:
+        gateway = ModelGateway("highlights", thinking=args.thinking)
+
+        def billing() -> list[AttemptBilling]:
+            return [attempt for route in gateway.last_transport.routes for attempt in route.billing_attempts]
+
+        result = propose_highlights(
+            args.run_dir.resolve(), call_model=gateway, count_tokens=load_token_counter(args.tokenizer),
+            billing=billing, budget=args.budget_tokens, overlap=args.overlap_segments,
+            limit=args.limit, tokenizer=args.tokenizer.name if args.tokenizer else TOKENIZER_NAME,
+        )
+    except (OSError, ValueError, GenerationCallFailed, GenerationExhausted, ModelCallError, httpx.HTTPError) as exc:
+        parser.exit(1, f"提取高光失败：{exc}\n")
+    print(f"{result['chunks']} 块，合并后 {len(result['highlights'])} 条候选 → {args.run_dir / 'highlights.json'}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
