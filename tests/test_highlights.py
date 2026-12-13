@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
-from agent.highlights import merge_candidates
+from agent.highlights import Highlight, merge_candidates
 from pipeline.highlights import ContextBudgetExceeded, propose_highlights
 from pipeline.transcript import Transcript, TranscriptSegment
 from runtime.pricing import AttemptBilling, TokenUsage
@@ -17,6 +17,30 @@ def candidate(first: int, last: int, score: int = 4) -> dict:
 
 def response(*candidates: dict) -> str:
     return json.dumps({"candidates": list(candidates)}, ensure_ascii=False)
+
+
+def highlight(chunk: int, start: int, score: int = 5) -> Highlight:
+    return Highlight(**candidate(start, start + 1, score), chunk=chunk, start=start, end=start + 20, duration=20)
+
+
+class MergeTests(unittest.TestCase):
+    def test_equal_scores_cover_distinct_chunks_including_the_end(self):
+        candidates = [highlight(chunk, start + offset)
+                      for chunk, start in enumerate(range(0, 600, 100), start=1)
+                      for offset in (0, 30, 60)]
+        selected = merge_candidates(candidates, 5)
+        self.assertEqual(len(selected), 5)
+        self.assertEqual(len({item.chunk for item in selected}), 5)
+        self.assertEqual(selected[0].chunk, 1)
+        self.assertEqual(selected[-1].chunk, 6)
+        self.assertEqual(selected, sorted(selected, key=lambda item: item.start))
+
+    def test_higher_score_still_wins_and_counts_toward_chunk_coverage(self):
+        top = highlight(1, 30)
+        same_chunk = highlight(1, 0, score=4)
+        other_chunk = highlight(2, 100, score=4)
+        self.assertEqual(merge_candidates([same_chunk, top, other_chunk], 2), [top, other_chunk])
+        self.assertEqual(merge_candidates([top, highlight(2, 100, score=3), same_chunk], 2), [same_chunk, top])
 
 
 class HighlightsTests(unittest.TestCase):

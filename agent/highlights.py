@@ -1,6 +1,7 @@
 """定义高光候选协议和基于字幕时间轴的校验。"""
 
 import json
+from collections import Counter
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
@@ -92,10 +93,17 @@ def build_repair(issues: list[ValidationIssue]) -> str:
 
 def merge_candidates(candidates: list[Highlight], limit: int) -> list[Highlight]:
     selected: list[Highlight] = []
-    for item in sorted(candidates, key=lambda value: (-value.score, value.start, value.end, value.chunk)):
-        if any(item.start < other.end and other.start < item.end for other in selected):
-            continue
+    chunk_counts: Counter[int] = Counter()
+    remaining = candidates
+
+    def priority(item: Highlight) -> tuple[int, int, float, float, float, int]:
+        # 同分、同样入选次数时优先补较远的位置，避免名额少于块数时总是漏掉尾部。
+        distance = min((abs(item.start - other.start) for other in selected), default=0.0)
+        return -item.score, chunk_counts[item.chunk], -distance, item.start, item.end, item.chunk
+
+    while remaining and len(selected) < limit:
+        item = min(remaining, key=priority)
         selected.append(item)
-        if len(selected) == limit:
-            break
-    return selected
+        chunk_counts[item.chunk] += 1
+        remaining = [other for other in remaining if other.end <= item.start or other.start >= item.end]
+    return sorted(selected, key=lambda item: (item.start, item.end))

@@ -31,7 +31,7 @@ python -m pipeline.highlights runs/clip-… --thinking disabled
 
 默认按 3400 token 的输入预算在字幕边界分块，相邻块最多重叠 12 条字幕。可以用 `--budget-tokens` 和 `--overlap-segments` 调整。默认使用 DeepSeek V4 tokenizer，首次下载后保存在 `cache/tokenizers/`。其他路由可通过 `--tokenizer` 指定本地 tokenizer JSON。每块的 `highlights.context/chunk-*.json` 记录字幕 ID 范围、各部分估算 token、校验轮数和 API 用量。超预算的请求直接报错，字幕不会被截断。
 
-每块提取最多 3 条候选。代码按句子时间验证 15–90 秒的片段，按分数合并并去除时间重叠。最终结果写入 `highlights.json`，默认保留至多 5 条，可用 `--limit` 设为 3–5。每块向 `events.jsonl` 追加一条 `highlights.chunk_finished` 事件，附带已知美元费用和未知费用调用数。这个命令只生成候选记录，切片在后续步骤执行。
+每块提取最多 3 条候选。代码按句子时间验证 15–90 秒的片段，优先保留高分片段并去除时间重叠。同分优先选入选次数少的块，块的入选次数也相同时优先补离已选片段较远的位置。结果按时间写入 `highlights.json`，默认保留至多 5 条，可用 `--limit` 设为 3–5。每块向 `events.jsonl` 追加一条 `highlights.chunk_finished` 事件，附带已知美元费用和未知费用调用数。这个命令只生成候选记录，切片在后续步骤执行。
 
 ## 目录
 
