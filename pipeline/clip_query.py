@@ -8,6 +8,8 @@ from pathlib import Path
 from agent.clip_query import PROMPT_VERSION, select_clip
 from agent.validated_generation import GenerationCallFailed, GenerationExhausted, RoundResult
 from llm_types import ModelCall, ModelCallError
+from memory.preferences import ChannelPreferences, NO_PREFERENCES
+from memory.store import load_channel
 from pipeline.clips import review_and_render
 from pipeline.retrieval import EMBEDDING_MODEL, Embedder, Passage, RetrievalIndex, load_embedder
 from pipeline.transcript import Transcript, source_identity
@@ -48,6 +50,7 @@ def _windows(passages: list[Passage], count: int) -> list[tuple[int, int]]:
 def create_query_clip(
     query: str, *, renderer: FFmpeg, embedder: Embedder, call_model: ModelCall, video: Path | None = None,
     cache_root: Path = CACHE_ROOT / "retrieval", source_caption_height: int = 0,
+    preferences: ChannelPreferences = NO_PREFERENCES,
 ) -> dict:
     query = query.strip()
     if not query:
@@ -73,13 +76,15 @@ def create_query_clip(
             rounds.append({"round": number, **asdict(result)})
 
         try:
-            candidate = select_clip(query, transcript.segments, windows, call_model, on_round_end=record_round)
+            candidate = select_clip(query, transcript.segments, windows, call_model,
+                                    on_round_end=record_round, preferences=preferences)
         except (GenerationCallFailed, GenerationExhausted):
             events.append("clip_query.selection_failed", {"rounds": rounds, "index_cache_hit": index.cache_hit})
             raise
         rendered = review_and_render(
             source, transcript, [candidate] if candidate is not None else [], renderer=renderer,
             call_model=call_model, output_dir=output_dir, source_caption_height=source_caption_height,
+            preferences=preferences,
         )
         status = "not_found"
         if candidate is not None:
@@ -87,6 +92,7 @@ def create_query_clip(
         result = {
             "query": query, "status": status, "prompt_version": PROMPT_VERSION, "embedding_model": EMBEDDING_MODEL,
             "audio_sha256": transcript.audio_sha256, "index_cache_hit": index.cache_hit,
+            "channel_preferences": preferences.model_dump(mode="json"),
             "passages": [{key: value for key, value in asdict(item).items() if key != "text"} for item in passages],
             "windows": [{"start_segment_id": first, "end_segment_id": last} for first, last in windows],
             "selection_rounds": rounds,
@@ -107,6 +113,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("query", help="要切出的主题")
     parser.add_argument("--video", type=Path, help="旧转写目录可用此选项明确指定原始视频")
     parser.add_argument("--thinking", choices=("enabled", "disabled"), default="disabled")
+    parser.add_argument("--channel", help="读取指定频道已批准的偏好")
     parser.add_argument("--font", type=Path)
     parser.add_argument("--source-caption-height", type=int, default=0)
     args = parser.parse_args(argv)
@@ -117,6 +124,7 @@ def main(argv: list[str] | None = None) -> int:
             args.query, renderer=renderer, embedder=load_embedder(),
             call_model=ModelGateway("clip_query", thinking=args.thinking),
             video=args.video, source_caption_height=args.source_caption_height,
+            preferences=load_channel(args.channel),
         )
     except (OSError, ValueError, RuntimeError, FFmpegError, ModelCallError) as exc:
         parser.exit(1, f"定向切片失败：{exc}\n")

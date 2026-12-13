@@ -65,6 +65,29 @@ python -m evals.run_retrieval runs/<run_id>
 `clips/clip_01.mp4`。召回评测使用 `evals/retrieval.json` 中绑定到指定音轨的人工标注，
 取前三个窗口，任一个与标注区间有正时长的交集即为命中。评测不调用聊天模型。
 
+## 频道偏好
+
+```bash
+python -m memory --channel demo set duration '{"max_seconds":60}'
+python -m memory --channel demo set banned_words '["必看","？"]'
+python -m pipeline.highlights runs/<run_id> --channel demo
+python -m pipeline.clip_query runs/<run_id> "要切出的主题" --channel demo
+
+python -m memory --channel demo propose runs/<run_id> "标题太标题党，希望用平实陈述句"
+python -m memory --channel demo approve <偏好ID>
+python -m memory --channel demo show
+```
+
+`set` 由当前操作者直接批准。也可设置 `title_style`（最多 100 字，直接传文本）、
+`max_title_chars`（1–28 的整数）。`duration` 用对象指定 `min_seconds` 和 `max_seconds`，
+省略一端时沿用默认的 15 或 90 秒。`banned_words` 检查标题子串，也支持标点。
+`propose` 根据一次 run 的反馈生成待审批偏好，只有 `approve` 后才生效。同一频道同一字段以最近批准的版本为准。
+
+记录保存在本地 `memory/channels/<频道名>/` 的 Markdown 文件里。高光和定向切片通过 `--channel`
+选择频道，产物记录本次用到的偏好值、记录 ID 和 Markdown 文件的 SHA-256。
+`pipeline.clips` 默认沿用 `highlights.json` 里的偏好快照，也可以用 `--channel` 改用频道当前偏好。
+如果旧候选的标题不符合新规则，审片会跳过该候选，重新提取高光可以应用新的标题约束。
+
 ## 目录
 
 | 路径 | 职责 |

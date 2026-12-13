@@ -12,6 +12,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from agent.clip_review import PROMPT_VERSION, Cut, review_candidate
 from agent.highlights import Highlight
 from llm_types import ModelCall, ModelCallError
+from memory.preferences import ChannelPreferences, NO_PREFERENCES
+from memory.store import load_channel
 from pipeline.transcript import Transcript
 from runtime.gateway import ModelGateway
 from toolkit.artifacts import write_run_record
@@ -24,6 +26,7 @@ class HighlightManifest(BaseModel):
 
     audio_sha256: str
     highlights: list[Highlight] = Field(max_length=5)
+    channel_preferences: ChannelPreferences = NO_PREFERENCES
 
 
 def _relative_cues(transcript: Transcript, cut: Cut) -> tuple[SubtitleCue, ...]:
@@ -36,6 +39,7 @@ def _relative_cues(transcript: Transcript, cut: Cut) -> tuple[SubtitleCue, ...]:
 
 def create_clips(
     video: Path, *, renderer: FFmpeg, call_model: ModelCall, source_caption_height: int = 0,
+    preferences: ChannelPreferences | None = None,
 ) -> dict:
     run_dir = renderer.run_dir
     with open_audit(renderer.path_in_run(run_dir / "events.jsonl")):
@@ -46,12 +50,14 @@ def create_clips(
         return review_and_render(
             video, transcript, manifest.highlights, renderer=renderer, call_model=call_model,
             output_dir=run_dir, source_caption_height=source_caption_height,
+            preferences=manifest.channel_preferences if preferences is None else preferences,
         )
 
 
 def review_and_render(
     video: Path, transcript: Transcript, highlights: list[Highlight], *, renderer: FFmpeg,
     call_model: ModelCall, output_dir: Path, source_caption_height: int = 0,
+    preferences: ChannelPreferences = NO_PREFERENCES,
 ) -> dict:
     """按 5-2 的审片契约验收候选，并将通过的切点交给同一渲染器。"""
     source = video.expanduser().resolve(strict=True)
@@ -69,12 +75,15 @@ def review_and_render(
     approved: list[tuple[int, Highlight, Cut]] = []
     records: list[dict] = []
     for number, highlight in enumerate(highlights, start=1):
-        review = review_candidate(highlight, transcript.segments, call_model)
+        review = review_candidate(highlight, transcript.segments, call_model, preferences=preferences)
         records.append({"candidate": number, "title": highlight.title, **asdict(review),
                         "status": "approved" if review.approved else "dropped"})
         if review.approved:
             approved.append((number, highlight, review.approved))
-    write_run_record(run_path("clip_review.json"), {"prompt_version": PROMPT_VERSION, "candidates": records})
+    write_run_record(run_path("clip_review.json"), {
+        "prompt_version": PROMPT_VERSION, "candidates": records,
+        "channel_preferences": preferences.model_dump(mode="json"),
+    })
 
     output = {"source": source.name, "audio_sha256": transcript.audio_sha256,
               "source_caption_height": source_caption_height, "clips": []}
@@ -117,6 +126,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("run_dir", type=Path)
     parser.add_argument("video", type=Path, help="用于该 run 转写的原始视频")
     parser.add_argument("--thinking", choices=("enabled", "disabled"), default="disabled")
+    parser.add_argument("--channel", help="使用该频道当前偏好。缺省沿用高光清单的偏好快照")
     parser.add_argument("--font", type=Path, help="用于烧录字幕的 CJK 字体")
     parser.add_argument("--source-caption-height", type=int, default=0,
                         help="源视频已有烧录字幕时，遮挡成片底部指定像素高度")
@@ -126,7 +136,8 @@ def main(argv: list[str] | None = None) -> int:
         renderer.check_requirements()
         gateway = ModelGateway("clip_review", thinking=args.thinking)
         result = create_clips(args.video, renderer=renderer, call_model=gateway,
-                              source_caption_height=args.source_caption_height)
+                              source_caption_height=args.source_caption_height,
+                              preferences=load_channel(args.channel) if args.channel is not None else None)
     except (ValueError, FFmpegError, OSError, ModelCallError) as exc:
         parser.exit(1, f"切片失败：{exc}\n")
     print(f"验收通过 {len(result['clips'])} 条 MP4 → {renderer.run_dir / 'clips.json'}")

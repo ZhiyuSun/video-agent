@@ -7,11 +7,11 @@ from pathlib import Path
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from memory.preferences import ChannelPreferences, MAX_TITLE_CHARS, NO_PREFERENCES
+
 from .validation import ValidationIssue, _unwrap_json_fence
 
-PROMPT_VERSION = "v1"
-MIN_DURATION = 15
-MAX_DURATION = 90
+PROMPT_VERSION = "v2"
 
 
 class Candidate(BaseModel):
@@ -19,7 +19,7 @@ class Candidate(BaseModel):
 
     start_segment_id: int
     end_segment_id: int
-    title: str = Field(min_length=1, max_length=28)
+    title: str = Field(min_length=1, max_length=MAX_TITLE_CHARS)
     reason: str = Field(min_length=1, max_length=250)
     score: int = Field(ge=1, le=5)
 
@@ -52,6 +52,7 @@ def validate_candidates(
     chunk: int,
     timestamps: dict[int, tuple[float, float]],
     schema: type[Candidates] = Candidates,
+    preferences: ChannelPreferences = NO_PREFERENCES,
 ) -> tuple[list[Highlight] | None, list[ValidationIssue]]:
     try:
         result = schema.model_validate_json(_unwrap_json_fence(raw))
@@ -79,9 +80,13 @@ def validate_candidates(
             continue
         start, end = timestamps[first][0], timestamps[last][1]
         duration = round(end - start, 6)
-        if not MIN_DURATION <= duration <= MAX_DURATION:
-            issues.append({"path": path, "code": "invalid_duration",
-                           "message": f"该段实测 {duration:g} 秒，必须为 {MIN_DURATION}–{MAX_DURATION} 秒"})
+        duration_error = preferences.duration_error(duration)
+        title_errors = preferences.title_errors(candidate.title)
+        if duration_error:
+            issues.append({"path": path, "code": "invalid_duration", "message": duration_error})
+        for code, message in title_errors:
+            issues.append({"path": f"{path}.title", "code": code, "message": message})
+        if duration_error or title_errors:
             continue
         highlights.append(Highlight(**candidate.model_dump(), chunk=chunk, start=start, end=end, duration=duration))
     return (None, issues) if issues else (highlights, [])

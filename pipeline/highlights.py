@@ -2,8 +2,10 @@
 
 import argparse
 import json
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from functools import partial
 from html import escape
 from pathlib import Path
 
@@ -14,6 +16,8 @@ from agent.highlights import (
 )
 from agent.validated_generation import GenerationCallFailed, GenerationExhausted, RoundResult, generate_validated
 from llm_types import Message, ModelCall, ModelCallError
+from memory.preferences import ChannelPreferences, DurationRange, NO_PREFERENCES
+from memory.store import load_channel
 from pipeline.transcript import Transcript, TranscriptSegment
 from runtime.events import RunEventLog, read_complete_jsonl
 from runtime.gateway import ModelGateway
@@ -51,9 +55,9 @@ class Chunk:
         return self.segments[-1].id
 
 
-def _subtitle_row(segment: TranscriptSegment) -> str:
+def _subtitle_row(segment: TranscriptSegment, allowed_ends: str = "") -> str:
     minutes, seconds = divmod(int(segment.start), 60)
-    return f"[{segment.id}] {minutes:02}:{seconds:02} {escape(' '.join(segment.text.split()), quote=False)}"
+    return f"[{segment.id}] {minutes:02}:{seconds:02}{allowed_ends} {escape(' '.join(segment.text.split()), quote=False)}"
 
 
 def _require_budget(tokens: int, budget: int, label: str) -> None:
@@ -84,8 +88,18 @@ def _context_parts(
 def _plan_chunks(
     segments: list[TranscriptSegment], count: TokenCounter, *, budget: int, overlap: int,
     system: str, render_user: Callable[[str], str], wrapper: str,
+    bounds: DurationRange,
 ) -> list[Chunk]:
-    rows = [_subtitle_row(segment) for segment in segments]
+    if bounds == NO_PREFERENCES.duration:
+        rows = [_subtitle_row(segment) for segment in segments]
+    else:
+        ends = [item.end for item in segments]
+        rows = []
+        for segment in segments:
+            first = bisect_left(ends, round(segment.start + bounds.min_seconds, 6), lo=segment.id)
+            stop = bisect_right(ends, round(segment.start + bounds.max_seconds, 6), lo=first)
+            allowed = f"{first}–{stop - 1}" if first < stop else "无"
+            rows.append(_subtitle_row(segment, f" (末句ID {allowed})"))
     row_costs = [count(row + "\n") for row in rows]
     fixed = count(system) + count(wrapper) + MESSAGE_OVERHEAD * 2
     for segment, cost in zip(segments, row_costs, strict=True):
@@ -128,6 +142,7 @@ def _plan_chunks(
 def _run_chunk(
     chunk: Chunk, *, model: ModelCall, count: TokenCounter, wrapper: str, budget: int,
     billing: Callable[[], list[AttemptBilling]], report_path: Path, events: RunEventLog,
+    preferences: ChannelPreferences,
 ) -> tuple[list[Highlight], CostTotal]:
     rounds: list[dict] = []
     charges: list[AttemptBilling] = []
@@ -153,7 +168,7 @@ def _run_chunk(
     timestamps = {segment.id: (segment.start, segment.end) for segment in chunk.segments}
 
     def validate(raw: str):
-        return validate_candidates(raw, chunk=chunk.number, timestamps=timestamps)
+        return validate_candidates(raw, chunk=chunk.number, timestamps=timestamps, preferences=preferences)
 
     report = {
         "chunk": chunk.number,
@@ -186,6 +201,7 @@ def propose_highlights(
     run_dir: Path, *, call_model: ModelCall, count_tokens: TokenCounter,
     billing: Callable[[], list[AttemptBilling]] = list, budget: int = DEFAULT_BUDGET,
     overlap: int = DEFAULT_OVERLAP, limit: int = 5, tokenizer: str | None = None,
+    preferences: ChannelPreferences = NO_PREFERENCES,
 ) -> dict:
     if budget <= 0 or overlap < 0 or not 3 <= limit <= 5:
         raise ValueError("预算须为正数、重叠须为非负数、候选上限须为 3–5")
@@ -196,10 +212,12 @@ def propose_highlights(
     run_dir = run_dir.resolve()
     transcript = Transcript.model_validate_json(path("transcript.json").read_bytes())
     template = load_prompt()
-    system = template.system(schema_json())
-    wrapper = template.user("")
+    bounds = preferences.duration
+    system = template.system(schema_json(), bounds.min_seconds, bounds.max_seconds, preferences.title_chars)
+    render_user = partial(template.user, preferences=preferences.prompt_data())
+    wrapper = render_user("")
     chunks = _plan_chunks(transcript.segments, count_tokens, budget=budget, overlap=overlap,
-                          system=system, render_user=template.user, wrapper=wrapper)
+                          system=system, render_user=render_user, wrapper=wrapper, bounds=bounds)
     event_path = path("events.jsonl")
     all_candidates: list[Highlight] = []
     costs: list[CostTotal] = []
@@ -213,6 +231,7 @@ def propose_highlights(
             candidates, cost = _run_chunk(
                 chunk, model=call_model, count=count_tokens, wrapper=wrapper, budget=budget, billing=billing,
                 report_path=path(f"highlights.context/chunk-{chunk.number:03}.json"), events=events,
+                preferences=preferences,
             )
             all_candidates.extend(candidates)
             costs.append(cost)
@@ -220,6 +239,7 @@ def propose_highlights(
         output = {
             "prompt_version": PROMPT_VERSION,
             "audio_sha256": transcript.audio_sha256,
+            "channel_preferences": preferences.model_dump(mode="json"),
             "tokenizer": tokenizer,
             "budget_tokens": budget,
             "overlap_segments": overlap,
@@ -240,6 +260,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--limit", type=int, choices=range(3, 6), default=5)
     parser.add_argument("--tokenizer", type=Path, help="本地 tokenizer.json，默认使用 DeepSeek V4 tokenizer")
     parser.add_argument("--thinking", choices=("enabled", "disabled"), default="disabled")
+    parser.add_argument("--channel", help="读取指定频道已批准的偏好")
     args = parser.parse_args(argv)
     try:
         gateway = ModelGateway("highlights", thinking=args.thinking)
@@ -251,6 +272,7 @@ def main(argv: list[str] | None = None) -> int:
             args.run_dir.resolve(), call_model=gateway, count_tokens=load_token_counter(args.tokenizer),
             billing=billing, budget=args.budget_tokens, overlap=args.overlap_segments,
             limit=args.limit, tokenizer=args.tokenizer.name if args.tokenizer else TOKENIZER_NAME,
+            preferences=load_channel(args.channel),
         )
     except (OSError, ValueError, GenerationCallFailed, GenerationExhausted, ModelCallError, httpx.HTTPError) as exc:
         parser.exit(1, f"提取高光失败：{exc}\n")

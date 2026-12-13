@@ -8,3 +8,6 @@ runs/*
 !runs/.gitkeep
 
 /cache/
+
+# 用户审批后的频道偏好和反馈
+/memory/channels/

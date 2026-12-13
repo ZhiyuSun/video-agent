@@ -10,11 +10,12 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from llm_types import Message, ModelCall
+from memory.preferences import ChannelPreferences, NO_PREFERENCES
 
-from .highlights import MAX_DURATION, MIN_DURATION, Highlight
+from .highlights import Highlight
 from .validation import _unwrap_json_fence
 
-PROMPT_VERSION = "v1"
+PROMPT_VERSION = "v2"
 MAX_ROUNDS = 2
 
 
@@ -66,14 +67,18 @@ class ClipReview:
     superseded: list[Cut] = field(default_factory=list)
     rounds: list[dict] = field(default_factory=list)
     stop_reason: str = "max_rounds"
+    error: str | None = None
 
 
-def cut_from_ids(segments: Sequence[TimedSentence], first: int, last: int, *, lower: int, upper: int) -> Cut:
+def cut_from_ids(
+    segments: Sequence[TimedSentence], first: int, last: int, *, lower: int, upper: int,
+    preferences: ChannelPreferences = NO_PREFERENCES,
+) -> Cut:
     if not lower <= first <= last <= upper:
         raise ValueError(f"起止 ID 必须按顺序落在 {lower}–{upper} 内，收到 {first}–{last}")
     cut = Cut(first, last, segments[first].start, segments[last].end)
-    if not MIN_DURATION <= cut.duration <= MAX_DURATION:
-        raise ValueError(f"片段时长 {cut.duration:g} 秒，必须为 {MIN_DURATION}–{MAX_DURATION} 秒")
+    if error := preferences.duration_error(cut.duration):
+        raise ValueError(error)
     return cut
 
 
@@ -83,7 +88,10 @@ def _rows(segments: Sequence[TimedSentence]) -> str:
                      for s in segments)
 
 
-def review_candidate(candidate: Highlight, segments: Sequence[TimedSentence], call_model: ModelCall) -> ClipReview:
+def review_candidate(
+    candidate: Highlight, segments: Sequence[TimedSentence], call_model: ModelCall,
+    *, preferences: ChannelPreferences = NO_PREFERENCES,
+) -> ClipReview:
     root = Path(__file__).resolve().parents[1] / "prompts" / "clip_review"
     env = Environment(loader=FileSystemLoader(root), undefined=StrictUndefined)
     template = env.get_template(f"{PROMPT_VERSION}.j2").module
@@ -92,18 +100,25 @@ def review_candidate(candidate: Highlight, segments: Sequence[TimedSentence], ca
     lower = max(0, original.start_segment_id - 5)
     upper = min(len(segments) - 1, original.end_segment_id + 3)
     review = ClipReview(original)
+    if errors := preferences.title_errors(candidate.title):
+        review.stop_reason = "invalid_title"
+        review.error = "；".join(message for _, message in errors)
+        return review
     cut = original
     seen = {cut}
-    feedback = ""
+    feedback = preferences.duration_error(cut.duration) or ""
+    bounds = preferences.duration
+    preference_data = preferences.prompt_data()
 
     for number in range(1, MAX_ROUNDS + 1):
         first, last = cut.start_segment_id, cut.end_segment_id
         before = max(lower, first - 5)
         after = min(upper, last + 3)
         messages: list[Message] = [
-            {"role": "system", "content": template.system()},
+            {"role": "system", "content": template.system(bounds.min_seconds, bounds.max_seconds)},
             {"role": "user", "content": template.user(_rows(segments[before:first]), _rows(segments[first:last + 1]),
-                                                        _rows(segments[last + 1:after + 1]), feedback)},
+                                                        _rows(segments[last + 1:after + 1]), feedback,
+                                                        preference_data)},
         ]
         raw = call_model(messages)
         record = {"round": number, "cut": {"start_segment_id": first, "end_segment_id": last}}
@@ -120,6 +135,10 @@ def review_candidate(candidate: Highlight, segments: Sequence[TimedSentence], ca
 
         record["decision"] = decision.model_dump()
         if isinstance(decision, Accept):
+            if error := preferences.duration_error(cut.duration):
+                feedback = f"{error}。请调整切点或放弃候选。"
+                record.update(status="invalid", error=feedback)
+                continue
             record["status"] = "approved"
             review.approved, review.stop_reason = cut, "ok"
             break
@@ -130,7 +149,7 @@ def review_candidate(candidate: Highlight, segments: Sequence[TimedSentence], ca
 
         try:
             proposed = cut_from_ids(segments, decision.start_segment_id, decision.end_segment_id,
-                                    lower=before, upper=after)
+                                    lower=before, upper=after, preferences=preferences)
         except ValueError as exc:
             feedback = f"调整无效：{exc}。请重新给出合法决策。"
             record.update(status="invalid", error=feedback)
