@@ -243,7 +243,9 @@ class FFmpeg:
         return completed.stderr if stderr else completed.stdout
 
     def probe(self, path: Path, *, deadline: float | None = None) -> MediaInfo:
-        source = self.path_in_run(path)
+        return self._probe(self.path_in_run(path), deadline=deadline)
+
+    def _probe(self, source: Path, *, deadline: float | None = None) -> MediaInfo:
         raw = self._run([
             "ffprobe", "-v", "error", "-protocol_whitelist", "file",
             "-show_entries", "format=duration:stream=codec_type", "-of", "json", "-i", str(source),
@@ -257,6 +259,32 @@ class FFmpeg:
         if not duration.is_finite() or duration <= 0:
             raise FFmpegError(f"无效的媒体时长：{source.name}")
         return MediaInfo(duration, "video" in stream_types, "audio" in stream_types)
+
+    def extract_clip_audio(self, video: Path, output_path: Path) -> None:
+        # CLI 提供的视频允许在 run 外，FFmpeg 只能读取本地文件，输出仍受 run 边界约束。
+        output = self.path_in_run(output_path)
+        source = video.resolve(strict=True)
+        if not source.is_file():
+            raise FFmpegError("输入视频必须是本地普通文件")
+        info = self._probe(source)
+        if not info.has_video or not info.has_audio:
+            raise FFmpegError("输入必须同时包含视频流和音频流")
+        self._write_clip_wav(source, output)
+
+    def seek_clip_audio(self, audio: Path, output_path: Path, *, start: float) -> None:
+        self._write_clip_wav(self.path_in_run(audio), self.path_in_run(output_path), start=start)
+
+    def _write_clip_wav(self, source: Path, output: Path, *, start: float = 0) -> None:
+        with TemporaryDirectory(prefix=".clip-audio-", dir=output.parent) as scratch:
+            candidate = Path(scratch) / "audio.wav"
+            seek = ["-ss", f"{start:.6f}"] if start else []
+            self._run([
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                "-protocol_whitelist", "file", *seek, "-i", str(source),
+                "-map", "0:a:0", "-vn", "-map_metadata", "-1", "-ac", "1", "-ar", "16000",
+                "-c:a", "pcm_s16le", "-f", "wav", str(candidate),
+            ], timeout=300)
+            candidate.replace(output)
 
     def render_segment(
         self,

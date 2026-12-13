@@ -8,14 +8,17 @@ from typing import Literal, TextIO
 from .redaction import redact_text_values, run_redactor
 
 
-EventType = Literal["run.started", "round.started", "round.finished", "run.completed", "run.failed"]
+EventType = Literal[
+    "run.started", "round.started", "round.finished", "run.completed", "run.failed",
+    "asr.cache_hit", "asr.resumed", "asr.started",
+]
 
 
 class RunEventLog:
-    def __init__(self, stream: TextIO, run_id: str) -> None:
+    def __init__(self, stream: TextIO, run_id: str, *, start_seq: int = 0) -> None:
         self._stream = stream
         self._run_id = run_id
-        self._seq = 0
+        self._seq = start_seq
         self._redact = run_redactor()
 
     def append(

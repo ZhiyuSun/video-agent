@@ -6,6 +6,21 @@
 
 分镜生成链路的分层和调用顺序见 [架构演进](docs/architecture/README.md)，每个阶段一份快照。
 
+## 长视频转写
+
+```bash
+python -m pip install -r requirements-asr.txt
+python clip_cli.py "/path/to/video.mp4" --model base --language zh
+```
+
+转写依赖项目的基础 Python 包及 PATH 中的 FFmpeg、ffprobe。首次使用某个模型时会下载权重，音视频转写在本机执行。
+`clip_cli.py` 先检查视频和音频流，再在 `runs/clip-…/` 写入 16 kHz 单声道 WAV。
+`transcript.json` 记录音频哈希、模型、语言，以及每条字幕的 ID、文本、起止时间，时间单位是秒。
+中文（`zh`）的交付字幕统一转为简体，音频哈希、字幕编号和时间戳保持原值。
+
+重跑同一文件、模型和语言会进入同一个 run。程序逐条追加断点，从最后一条完整字幕的结束时间继续识别。
+成功转写按音频哈希、模型和语言缓存在 `cache/transcript/`。命中时写入 `asr.cache_hit` 事件，直接复用结果。
+
 ## 目录
 
 | 路径 | 职责 |
