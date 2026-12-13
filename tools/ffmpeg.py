@@ -139,6 +139,39 @@ def _subtitle_png(text: str, *, path: Path, font: ImageFont.FreeTypeFont) -> Non
         overlay.save(path, format="PNG")
 
 
+def _write_clip_caption_track(
+    directory: Path, cues: tuple[SubtitleCue, ...], duration: Decimal, font: ImageFont.FreeTypeFont,
+) -> Path:
+    # 字幕变化点对齐成片帧。空隙使用透明帧，整条字幕只占一个 overlay 输入。
+    def frame_at(time: Decimal) -> int:
+        return int((time * FPS).to_integral_value(rounding=ROUND_CEILING))
+
+    blank = "blank.png"
+    with Image.new("RGBA", (WIDTH, HEIGHT)) as image:
+        image.save(directory / blank)
+    lines = ["ffconcat version 1.0"]
+
+    def add_span(filename: str, frames: int) -> None:
+        if frames > 0:
+            lines.extend((f"file {filename}", f"duration {Decimal(frames) / FPS:f}"))
+
+    position = 0
+    for number, cue in enumerate(cues):
+        first, last = frame_at(cue.start), frame_at(cue.end)
+        if first == last:
+            continue
+        add_span(blank, first - position)
+        name = f"caption-{number}.png"
+        _subtitle_png(cue.text, path=directory / name, font=font)
+        add_span(name, last - first)
+        position = last
+    add_span(blank, frame_at(duration) - position)
+    lines.append(f"file {blank}")
+    timeline = directory / "captions.ffconcat"
+    timeline.write_text("\n".join(lines) + "\n", encoding="ascii")
+    return timeline
+
+
 def _shot_camera(shot: int, diagram: bool, frames: int) -> tuple[str, str]:
     progress = f"on/{max(frames - 1, 1)}"
     center_x, center_y = "(iw-iw/zoom)/2", "(ih-ih/zoom)/2"
@@ -285,6 +318,53 @@ class FFmpeg:
                 "-c:a", "pcm_s16le", "-f", "wav", str(candidate),
             ], timeout=300)
             candidate.replace(output)
+
+    def render_clip(
+        self, *, video: Path, start: Decimal, end: Decimal,
+        sentence_cues: tuple[SubtitleCue, ...], output_path: Path,
+        source_caption_height: int = 0,
+    ) -> Segment:
+        """精确截取本地视频，烧录相对时间的字幕，验收通过后发布。"""
+        output = self.path_in_run(output_path)
+        source = video.resolve(strict=True)
+        if not source.is_file():
+            raise FFmpegError("输入视频必须是本地普通文件")
+        if not start.is_finite() or not end.is_finite() or not 0 <= start < end:
+            raise FFmpegError("切片起止时间无效")
+        if not 0 <= source_caption_height < HEIGHT:
+            raise FFmpegError(f"原字幕遮挡高度必须在 0–{HEIGHT - 1} 像素")
+        duration = end - start
+        font = ImageFont.truetype(str(self._subtitle_font()), _SUBTITLE_SIZE)
+        text = " ".join(cue.text for cue in sentence_cues)
+        subtitles, timing = _caption_cues(text, duration, font, sentence_cues)
+        if timing == "estimated":
+            raise FFmpegError("切片需要合法的逐句字幕时间")
+
+        with TemporaryDirectory(prefix=".clip-", dir=self.run_dir) as scratch:
+            directory = Path(scratch)
+            timeline = _write_clip_caption_track(directory, subtitles, duration, font)
+            candidate = directory / "clip.mp4"
+            mask = (
+                f",drawbox=x=0:y=ih-{source_caption_height}:w=iw:h={source_caption_height}:color=black:t=fill"
+                if source_caption_height else ""
+            )
+            self._run([
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                "-protocol_whitelist", "file", "-ss", format(start, "f"), "-i", str(source),
+                "-protocol_whitelist", "file", "-f", "concat", "-safe", "1", "-i", str(timeline),
+                "-filter_complex",
+                f"[0:v]scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+                f"pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={FPS}{mask}[base];"
+                "[base][1:v]overlay[v]",
+                "-map", "[v]", "-map", "0:a:0", "-map_metadata", "-1",
+                "-t", format(duration, "f"), "-c:v", "libx264", "-preset", "veryfast",
+                "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+                "-movflags", "+faststart", str(candidate),
+            ], timeout=180)
+            info = self.verify_final(candidate, expected_duration=duration)
+            candidate.replace(output)
+        return Segment(output, info.duration, subtitles=subtitles,
+                       subtitle_timing="asr" if timing == "minimax" else "asr_split")
 
     def render_segment(
         self,

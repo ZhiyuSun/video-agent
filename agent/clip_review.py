@@ -1,0 +1,151 @@
+"""用两轮预算审查短片切点，保留被替换的切点。"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from html import escape
+from pathlib import Path
+from typing import Annotated, Literal, Protocol
+
+from jinja2 import Environment, FileSystemLoader, StrictUndefined
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+
+from llm_types import Message, ModelCall
+
+from .highlights import MAX_DURATION, MIN_DURATION, Highlight
+from .validation import _unwrap_json_fence
+
+PROMPT_VERSION = "v1"
+MAX_ROUNDS = 2
+
+
+class TimedSentence(Protocol):
+    id: int
+    start: float
+    end: float
+    text: str
+
+
+class Decision(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    reason: str | None = Field(default=None, max_length=250)
+
+
+class Accept(Decision):
+    verdict: Literal["ok"]
+
+
+class Adjust(Decision):
+    verdict: Literal["adjust"]
+    start_segment_id: int
+    end_segment_id: int
+
+
+class Drop(Decision):
+    verdict: Literal["drop"]
+
+
+_DECISION = TypeAdapter(Annotated[Accept | Adjust | Drop, Field(discriminator="verdict")])
+
+
+@dataclass(frozen=True)
+class Cut:
+    start_segment_id: int
+    end_segment_id: int
+    start: float
+    end: float
+
+    @property
+    def duration(self) -> float:
+        return round(self.end - self.start, 6)
+
+
+@dataclass
+class ClipReview:
+    original: Cut
+    approved: Cut | None = None
+    superseded: list[Cut] = field(default_factory=list)
+    rounds: list[dict] = field(default_factory=list)
+    stop_reason: str = "max_rounds"
+
+
+def cut_from_ids(segments: Sequence[TimedSentence], first: int, last: int, *, lower: int, upper: int) -> Cut:
+    if not lower <= first <= last <= upper:
+        raise ValueError(f"起止 ID 必须按顺序落在 {lower}–{upper} 内，收到 {first}–{last}")
+    cut = Cut(first, last, segments[first].start, segments[last].end)
+    if not MIN_DURATION <= cut.duration <= MAX_DURATION:
+        raise ValueError(f"片段时长 {cut.duration:g} 秒，必须为 {MIN_DURATION}–{MAX_DURATION} 秒")
+    return cut
+
+
+def _rows(segments: Sequence[TimedSentence]) -> str:
+    # 给出真实边界，让模型能为调整后的时长做估算。
+    return "\n".join(f"[{s.id}] {s.start:.3f}–{s.end:.3f}s {escape(' '.join(s.text.split()), quote=False)}"
+                     for s in segments)
+
+
+def review_candidate(candidate: Highlight, segments: Sequence[TimedSentence], call_model: ModelCall) -> ClipReview:
+    root = Path(__file__).resolve().parents[1] / "prompts" / "clip_review"
+    env = Environment(loader=FileSystemLoader(root), undefined=StrictUndefined)
+    template = env.get_template(f"{PROMPT_VERSION}.j2").module
+    original = cut_from_ids(segments, candidate.start_segment_id, candidate.end_segment_id,
+                            lower=0, upper=len(segments) - 1)
+    lower = max(0, original.start_segment_id - 5)
+    upper = min(len(segments) - 1, original.end_segment_id + 3)
+    review = ClipReview(original)
+    cut = original
+    seen = {cut}
+    feedback = ""
+
+    for number in range(1, MAX_ROUNDS + 1):
+        first, last = cut.start_segment_id, cut.end_segment_id
+        before = max(lower, first - 5)
+        after = min(upper, last + 3)
+        messages: list[Message] = [
+            {"role": "system", "content": template.system()},
+            {"role": "user", "content": template.user(_rows(segments[before:first]), _rows(segments[first:last + 1]),
+                                                        _rows(segments[last + 1:after + 1]), feedback)},
+        ]
+        raw = call_model(messages)
+        record = {"round": number, "cut": {"start_segment_id": first, "end_segment_id": last}}
+        review.rounds.append(record)
+        try:
+            decision = _DECISION.validate_json(_unwrap_json_fence(raw))
+        except ValidationError as exc:
+            details = exc.errors(include_input=False, include_context=False, include_url=False)
+            feedback = "决策 JSON 校验失败。 " + "；".join(
+                f"{'.'.join(map(str, item['loc'])) or '$'} {item['type']}" for item in details[:4]
+            )
+            record.update(status="invalid", error=feedback)
+            continue
+
+        record["decision"] = decision.model_dump()
+        if isinstance(decision, Accept):
+            record["status"] = "approved"
+            review.approved, review.stop_reason = cut, "ok"
+            break
+        if isinstance(decision, Drop):
+            record["status"] = "dropped"
+            review.stop_reason = "drop"
+            break
+
+        try:
+            proposed = cut_from_ids(segments, decision.start_segment_id, decision.end_segment_id,
+                                    lower=before, upper=after)
+        except ValueError as exc:
+            feedback = f"调整无效：{exc}。请重新给出合法决策。"
+            record.update(status="invalid", error=feedback)
+            continue
+        if proposed in seen:
+            feedback = "这些切点已经审过，请选择不同切点，或给出 ok / drop。"
+            record.update(status="invalid", error=feedback)
+            continue
+        if number == MAX_ROUNDS:
+            record["status"] = "unconfirmed"
+            break
+        review.superseded.append(cut)
+        record["status"] = "superseded"
+        cut = proposed
+        seen.add(cut)
+        feedback = "当前片内字幕已按上轮决定更新。请重新判断这个切点是否能独立听懂。"
+
+    return review
