@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Annotated, Literal, Protocol
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, ValidationError
 
 from llm_types import Message, ModelCall
 from memory.preferences import ChannelPreferences, NO_PREFERENCES
@@ -15,8 +15,9 @@ from memory.preferences import ChannelPreferences, NO_PREFERENCES
 from .highlights import Highlight
 from .validation import _unwrap_json_fence
 
-PROMPT_VERSION = "v2"
+PROMPT_VERSION = "v3"
 MAX_ROUNDS = 2
+CONTEXT_SENTENCES = 10
 
 
 class TimedSentence(Protocol):
@@ -26,8 +27,24 @@ class TimedSentence(Protocol):
     text: str
 
 
+class Check(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    ok: bool
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+
+
+class Checks(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    has_substance: Check
+    starts_at_topic_start: Check
+    ends_at_topic_end: Check
+
+
 class Decision(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
+    checks: Checks
     reason: str | None = Field(default=None, max_length=250)
 
 
@@ -46,6 +63,20 @@ class Drop(Decision):
 
 
 _DECISION = TypeAdapter(Annotated[Accept | Adjust | Drop, Field(discriminator="verdict")])
+
+
+def _decision_conflict(decision: Accept | Adjust | Drop) -> str | None:
+    checks = decision.checks
+    if not checks.has_substance.ok and not isinstance(decision, Drop):
+        return "has_substance 为 false 时，判决必须是 drop。"
+    if isinstance(decision, Accept):
+        failed = [
+            name for name in ("starts_at_topic_start", "ends_at_topic_end")
+            if not getattr(checks, name).ok
+        ]
+        if failed:
+            return f"{'、'.join(failed)} 为 false 时，判决必须是 adjust 或 drop。"
+    return None
 
 
 @dataclass(frozen=True)
@@ -97,8 +128,8 @@ def review_candidate(
     template = env.get_template(f"{PROMPT_VERSION}.j2").module
     original = cut_from_ids(segments, candidate.start_segment_id, candidate.end_segment_id,
                             lower=0, upper=len(segments) - 1)
-    lower = max(0, original.start_segment_id - 5)
-    upper = min(len(segments) - 1, original.end_segment_id + 3)
+    lower = max(0, original.start_segment_id - CONTEXT_SENTENCES)
+    upper = min(len(segments) - 1, original.end_segment_id + CONTEXT_SENTENCES)
     review = ClipReview(original)
     if errors := preferences.title_errors(candidate.title):
         review.stop_reason = "invalid_title"
@@ -112,8 +143,8 @@ def review_candidate(
 
     for number in range(1, MAX_ROUNDS + 1):
         first, last = cut.start_segment_id, cut.end_segment_id
-        before = max(lower, first - 5)
-        after = min(upper, last + 3)
+        before = max(lower, first - CONTEXT_SENTENCES)
+        after = min(upper, last + CONTEXT_SENTENCES)
         messages: list[Message] = [
             {"role": "system", "content": template.system(bounds.min_seconds, bounds.max_seconds)},
             {"role": "user", "content": template.user(_rows(segments[before:first]), _rows(segments[first:last + 1]),
@@ -134,6 +165,10 @@ def review_candidate(
             continue
 
         record["decision"] = decision.model_dump()
+        if conflict := _decision_conflict(decision):
+            feedback = f"判决与 checks 不一致。{conflict}请重新检查并返回完整 JSON。"
+            record.update(status="invalid", error_code="decision_check_conflict", error=feedback)
+            continue
         if isinstance(decision, Accept):
             if error := preferences.duration_error(cut.duration):
                 feedback = f"{error}。请调整切点或放弃候选。"
@@ -165,6 +200,6 @@ def review_candidate(
         record["status"] = "superseded"
         cut = proposed
         seen.add(cut)
-        feedback = "当前片内字幕已按上轮决定更新。请重新判断这个切点是否能独立听懂。"
+        feedback = "当前片内字幕已按上轮决定更新。请逐项重新检查当前片段，再给判决。"
 
     return review

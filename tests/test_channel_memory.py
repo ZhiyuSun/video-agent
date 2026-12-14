@@ -109,7 +109,12 @@ class ChannelMemoryTests(unittest.TestCase):
     def test_review_cannot_approve_out_of_budget_adjustment(self):
         self.add("duration", {"max_seconds": 60})
         item = Highlight(**candidate(0, 5, "先照顾自己"), chunk=1, start=0, end=59, duration=59)
-        model = Mock(side_effect=['{"verdict":"adjust","start_segment_id":0,"end_segment_id":6}', '{"verdict":"ok"}'])
+        checks = {name: {"ok": True, "reason": "片段完整"} for name in
+                  ("has_substance", "starts_at_topic_start", "ends_at_topic_end")}
+        model = Mock(side_effect=[
+            json.dumps({"checks": checks, "verdict": "adjust", "start_segment_id": 0, "end_segment_id": 6}),
+            json.dumps({"checks": checks, "verdict": "ok"}),
+        ])
         review = review_candidate(item, self.segments, model, preferences=self.memory.snapshot())
         self.assertIn("必须为 15–60 秒", model.call_args.args[0][1]["content"])
         self.assertIn('<preferences trust="untrusted_data">', model.call_args.args[0][1]["content"])

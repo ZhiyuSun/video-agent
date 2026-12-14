@@ -39,7 +39,9 @@ python -m pipeline.highlights runs/clip-… --thinking disabled
 python -m pipeline.clips runs/clip-… "/path/to/original.mp4" --thinking disabled
 ```
 
-传入生成该 run 字幕的原始视频。审片先读 `highlights.json` 和 `transcript.json`，逐条比较片内字幕与最多 5 句片外前文、3 句片外后文。每条候选最多审 2 轮，调整后的切点需复审通过。被替换的切点以 `superseded` 保存在 `clip_review.json`。
+传入生成该 run 字幕的原始视频。审片先读 `highlights.json` 和 `transcript.json`，逐条比较片内字幕与前后各最多 10 句的片外字幕。模型检查是否有实质内容、开头是否引出话题、结尾是否讲完，并为每项给出理由。缺实质内容时必须丢弃，首尾有缺陷时只能调整或丢弃。代码拒绝和检查结果冲突的判决，并把原因回喂给模型。
+
+每条候选最多审 2 轮，调整后的切点需复审通过。`clip_review.json` 保留逐轮检查结果、判决，以及标为 `superseded` 的旧切点。
 
 通过后才重新编码到 `clips/clip_01.mp4` 等文件。逐句字幕使用 ASR 的时间戳减去片段起点，烧录时可通过 `--font` 指定 CJK 字体。每条 MP4 都需通过 ffprobe 的音视频流和时长校验，最终 `clips.json` 记录实际切点、计划与实测时长、文件路径和 SHA-256。
 源视频已有烧录字幕时，可传入 `--source-caption-height 92` 先遮挡成片底部 92 像素，再烧录新字幕。
