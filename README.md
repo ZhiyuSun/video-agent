@@ -90,6 +90,33 @@ python -m memory --channel demo show
 `pipeline.clips` 默认沿用 `highlights.json` 里的偏好快照，也可以用 `--channel` 改用频道当前偏好。
 如果旧候选的标题不符合新规则，审片会跳过该候选，重新提取高光可以应用新的标题约束。
 
+## 本机切片网页
+
+安装服务和 ASR 依赖，准备好 FFmpeg、ffprobe、CJK 字体和现有的 `LLM_*` 配置。
+在本地 `.env` 中追加邀请码配置。每位使用者一个随机 ASCII 码，多个码用逗号分隔。
+
+```dotenv
+CLIP_INVITE_CODES=replace-with-a-random-code,replace-with-another-random-code
+```
+
+```bash
+python -m pip install -r requirements-service.txt
+python -m uvicorn service.app:app --host 127.0.0.1 --port 8763 --env-file .env
+```
+
+打开 `http://127.0.0.1:8763/`。上传成功后会收到任务 ID，网页每 3 秒更新一次状态，
+完成后可以播放或下载各条 MP4。每个邀请码按服务本地日期最多接收 3 个任务，准入拒绝不扣次数。
+视频须为本人内容，并包含音频和画面。服务接受常见的 MP4、MOV、MKV、WebM、AVI、TS、FLV，
+上限为 1 GB 和 30 分钟。
+
+`POST /runs` 接收原始视频字节，请求头为 `Content-Type: application/octet-stream`、
+`X-Invite-Code` 和 `X-Own-Content: true`。通过大小、时长等检查后返回 HTTP 202 和 `run_id`。
+`GET /runs/{id}` 读取 `runs/<id>/status.json` 中的阶段、错误和切片列表，
+`GET /runs/{id}/clips/{name}` 提供 MP4，支持浏览器的 Range 请求。任务链接可直接查看结果，请勿公开转发。
+
+服务串行处理任务，从排队进入转写、高光、审片切片和完成，失败写入 `failed`。重启时，仍处于处理中或
+排队的任务会标记为失败。优雅停机时，已开始处理的一条任务可以先结束。
+
 ## 目录
 
 | 路径 | 职责 |

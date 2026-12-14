@@ -225,11 +225,13 @@ class FFmpeg:
         *,
         font_path: Path | None = None,
         bgm_path: Path | None = None,
+        clip_input_formats: str | None = None,
         runner: Callable[..., subprocess.CompletedProcess[str]] = _run_process,
         clock: Callable[[], float] = monotonic,
     ) -> None:
         self.run_dir = run_dir.resolve(strict=True)
         self._font_path = font_path
+        self._clip_input_args = ["-format_whitelist", clip_input_formats] if clip_input_formats else []
         self.bgm_path = self.path_in_run(bgm_path) if bgm_path is not None else None
         self._runner = runner
         self.clock = clock
@@ -281,7 +283,8 @@ class FFmpeg:
     def _probe(self, source: Path, *, deadline: float | None = None) -> MediaInfo:
         raw = self._run([
             "ffprobe", "-v", "error", "-protocol_whitelist", "file",
-            "-show_entries", "format=duration:stream=codec_type", "-of", "json", "-i", str(source),
+            *self._clip_input_args, "-show_entries", "format=duration:stream=codec_type",
+            "-of", "json", "-i", str(source),
         ], timeout=15, deadline=deadline)
         try:
             body = json.loads(raw)
@@ -302,18 +305,20 @@ class FFmpeg:
         info = self._probe(source)
         if not info.has_video or not info.has_audio:
             raise FFmpegError("输入必须同时包含视频流和音频流")
-        self._write_clip_wav(source, output)
+        self._write_clip_wav(source, output, input_args=self._clip_input_args)
 
     def seek_clip_audio(self, audio: Path, output_path: Path, *, start: float) -> None:
         self._write_clip_wav(self.path_in_run(audio), self.path_in_run(output_path), start=start)
 
-    def _write_clip_wav(self, source: Path, output: Path, *, start: float = 0) -> None:
+    def _write_clip_wav(
+        self, source: Path, output: Path, *, start: float = 0, input_args: list[str] | None = None,
+    ) -> None:
         with TemporaryDirectory(prefix=".clip-audio-", dir=output.parent) as scratch:
             candidate = Path(scratch) / "audio.wav"
             seek = ["-ss", f"{start:.6f}"] if start else []
             self._run([
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-                "-protocol_whitelist", "file", *seek, "-i", str(source),
+                "-protocol_whitelist", "file", *(input_args or []), *seek, "-i", str(source),
                 "-map", "0:a:0", "-vn", "-map_metadata", "-1", "-ac", "1", "-ar", "16000",
                 "-c:a", "pcm_s16le", "-f", "wav", str(candidate),
             ], timeout=300)
@@ -350,7 +355,8 @@ class FFmpeg:
             )
             self._run([
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-                "-protocol_whitelist", "file", "-ss", format(start, "f"), "-i", str(source),
+                "-protocol_whitelist", "file", *self._clip_input_args,
+                "-ss", format(start, "f"), "-i", str(source),
                 "-protocol_whitelist", "file", "-f", "concat", "-safe", "1", "-i", str(timeline),
                 "-filter_complex",
                 f"[0:v]scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
