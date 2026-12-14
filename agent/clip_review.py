@@ -15,7 +15,7 @@ from memory.preferences import ChannelPreferences, NO_PREFERENCES
 from .highlights import Highlight
 from .validation import _unwrap_json_fence
 
-PROMPT_VERSION = "v3"
+PROMPT_VERSION = "v4"
 MAX_ROUNDS = 2
 CONTEXT_SENTENCES = 10
 
@@ -65,20 +65,6 @@ class Drop(Decision):
 _DECISION = TypeAdapter(Annotated[Accept | Adjust | Drop, Field(discriminator="verdict")])
 
 
-def _decision_conflict(decision: Accept | Adjust | Drop) -> str | None:
-    checks = decision.checks
-    if not checks.has_substance.ok and not isinstance(decision, Drop):
-        return "has_substance 为 false 时，判决必须是 drop。"
-    if isinstance(decision, Accept):
-        failed = [
-            name for name in ("starts_at_topic_start", "ends_at_topic_end")
-            if not getattr(checks, name).ok
-        ]
-        if failed:
-            return f"{'、'.join(failed)} 为 false 时，判决必须是 adjust 或 drop。"
-    return None
-
-
 @dataclass(frozen=True)
 class Cut:
     start_segment_id: int
@@ -98,6 +84,7 @@ class ClipReview:
     superseded: list[Cut] = field(default_factory=list)
     rounds: list[dict] = field(default_factory=list)
     stop_reason: str = "max_rounds"
+    fallback_round: int | None = None
     error: str | None = None
 
 
@@ -137,6 +124,7 @@ def review_candidate(
         return review
     cut = original
     seen = {cut}
+    fallback: tuple[Cut, int] | None = None
     feedback = preferences.duration_error(cut.duration) or ""
     bounds = preferences.duration
     preference_data = preferences.prompt_data()
@@ -165,22 +153,40 @@ def review_candidate(
             continue
 
         record["decision"] = decision.model_dump()
-        if conflict := _decision_conflict(decision):
-            feedback = f"判决与 checks 不一致。{conflict}请重新检查并返回完整 JSON。"
+        checks = decision.checks
+        if not checks.has_substance.ok:
+            fallback = None
+            if isinstance(decision, Drop):
+                record["status"] = "dropped"
+                review.stop_reason = "drop"
+                return review
+            feedback = "判决与 checks 不一致。has_substance 为 false 时，判决必须是 drop。请重新检查并返回完整 JSON。"
             record.update(status="invalid", error_code="decision_check_conflict", error=feedback)
             continue
+
+        duration_error = preferences.duration_error(cut.duration)
+        if duration_error is None:
+            fallback = (cut, number)
         if isinstance(decision, Accept):
-            if error := preferences.duration_error(cut.duration):
-                feedback = f"{error}。请调整切点或放弃候选。"
+            if duration_error:
+                feedback = f"{duration_error}。请调整切点或放弃候选。"
                 record.update(status="invalid", error=feedback)
+                continue
+            failed = [
+                name for name in ("starts_at_topic_start", "ends_at_topic_end")
+                if not getattr(checks, name).ok
+            ]
+            if failed:
+                feedback = f"{'、'.join(failed)} 为 false。如有更好的合法切点，请提出调整。"
+                record.update(status="boundary_warning", warning=feedback)
                 continue
             record["status"] = "approved"
             review.approved, review.stop_reason = cut, "ok"
             break
         if isinstance(decision, Drop):
-            record["status"] = "dropped"
-            review.stop_reason = "drop"
-            break
+            feedback = "当前片段有实质内容。请优先调整首尾，找不到更好的切点时保留当前片段。"
+            record.update(status="boundary_warning", warning=feedback)
+            continue
 
         try:
             proposed = cut_from_ids(segments, decision.start_segment_id, decision.end_segment_id,
@@ -202,4 +208,9 @@ def review_candidate(
         seen.add(cut)
         feedback = "当前片内字幕已按上轮决定更新。请逐项重新检查当前片段，再给判决。"
 
+    if review.approved is None and fallback is not None:
+        review.approved, review.fallback_round = fallback
+        review.stop_reason = "boundary_fallback"
+        if review.approved in review.superseded:
+            review.superseded.remove(review.approved)
     return review

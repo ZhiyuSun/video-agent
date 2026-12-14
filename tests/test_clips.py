@@ -104,14 +104,14 @@ class ClipReviewTests(unittest.TestCase):
         self.assertIn("has_substance 为 false 时，判决必须是 drop", self.calls.call_args.args[0][1]["content"])
         self.renderer.render_clip.assert_not_called()
 
-    def test_ok_is_rejected_when_either_topic_boundary_fails(self):
+    def test_boundary_warnings_use_the_adjustment_budget_then_allow_render(self):
         result, record = self.drive(decision("ok", starts_at_topic_start=False), decision("ok", ends_at_topic_end=False))
-        self.assertEqual(result["clips"], [])
         first, second = record["rounds"]
-        self.assertEqual([first["status"], second["status"]], ["invalid", "invalid"])
-        self.assertIn("starts_at_topic_start", first["error"])
-        self.assertIn("ends_at_topic_end", second["error"])
-        self.renderer.render_clip.assert_not_called()
+        self.assertEqual([first["status"], second["status"]], ["boundary_warning", "boundary_warning"])
+        self.assertIn("starts_at_topic_start", first["warning"])
+        self.assertIn("ends_at_topic_end", second["warning"])
+        self.assertEqual(record["fallback_round"], 2)
+        self.assertEqual(result["clips"][0]["start_segment_id"], 10)
 
     def test_missing_checks_and_string_boolean_are_invalid(self):
         malformed = json.loads(decision("ok"))
@@ -122,21 +122,30 @@ class ClipReviewTests(unittest.TestCase):
         self.assertIn("ok.checks.has_substance.ok bool_type", record["rounds"][1]["error"])
         self.renderer.render_clip.assert_not_called()
 
-    def test_two_rounds_without_approval_drops_candidate(self):
+    def test_exhausted_adjustments_render_the_last_reviewed_substantive_cut(self):
         result, record = self.drive(decision("adjust", start_segment_id=9, end_segment_id=14),
                                     decision("adjust", start_segment_id=8, end_segment_id=14))
-        self.assertEqual(result["clips"], [])
-        self.assertEqual(record["stop_reason"], "max_rounds")
+        self.assertEqual(result["clips"][0]["start_segment_id"], 9)
+        self.assertEqual(record["stop_reason"], "boundary_fallback")
+        self.assertEqual(record["fallback_round"], 2)
         self.assertEqual([entry["status"] for entry in record["rounds"]], ["superseded", "unconfirmed"])
-        self.renderer.render_clip.assert_not_called()
+        self.renderer.render_clip.assert_called_once()
 
-    def test_invalid_duration_and_bad_schema_exhaust_budget(self):
+    def test_latest_no_substance_check_blocks_fallback(self):
+        result, record = self.drive(decision("adjust", start_segment_id=9, end_segment_id=14),
+                                    decision("drop", has_substance=False))
+        self.assertEqual(result["clips"], [])
+        self.assertEqual(record["stop_reason"], "drop")
+        self.assertIsNone(record["fallback_round"])
+
+    def test_invalid_adjustment_and_bad_schema_fall_back_to_checked_original(self):
         result, record = self.drive(decision("adjust", start_segment_id=10, end_segment_id=11),
                                     decision("adjust", start_segment_id="9", end_segment_id=14))
-        self.assertEqual(result["clips"], [])
+        self.assertEqual(result["clips"][0]["start_segment_id"], 10)
+        self.assertEqual(record["fallback_round"], 1)
         self.assertIn("必须为 15–90 秒", record["rounds"][0]["error"])
         self.assertIn("int_type", record["rounds"][1]["error"])
-        self.renderer.render_clip.assert_not_called()
+        self.renderer.render_clip.assert_called_once()
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe") and find_cjk_font(), "needs FFmpeg and CJK")
