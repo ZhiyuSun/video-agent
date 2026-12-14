@@ -103,7 +103,12 @@ class ClipQueryTests(unittest.TestCase):
 
         renderer.render_clip = Mock(side_effect=render)
         candidate = {"start_segment_id": 0, "end_segment_id": 4, "title": "康德", "reason": "主题明确", "score": 5}
-        model = Mock(side_effect=[json.dumps({"candidates": [candidate]}), '{"verdict": "ok"}', '{"candidates": []}'])
+        checks = {name: {"ok": True, "reason": "片段完整"} for name in
+                  ("has_substance", "starts_at_topic_start", "ends_at_topic_end")}
+        model = Mock(side_effect=[
+            json.dumps({"candidates": [candidate]}), json.dumps({"checks": checks, "verdict": "ok"}),
+            '{"candidates": []}',
+        ])
         args = {"renderer": renderer, "embedder": self.embedder, "call_model": model, "cache_root": self.cache}
         chosen = create_query_clip("康德", **args)
         renderer.render_clip.assert_called_once()

@@ -11,7 +11,7 @@ from memory.preferences import ChannelPreferences, MAX_TITLE_CHARS, NO_PREFERENC
 
 from .validation import ValidationIssue, _unwrap_json_fence
 
-PROMPT_VERSION = "v2"
+PROMPT_VERSION = "v3"
 
 
 class Candidate(BaseModel):
