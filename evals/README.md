@@ -22,3 +22,18 @@ python -m evals.run_eval --repeat 3 --thinking disabled
 终端每题打印一行汇总。修复轮数是首次调用后的 Agent 调用次数，传输重试次数见每次试验的 `run.json`。评测正常跑完即退出 0。
 
 遇到 `config_missing`、`config_invalid`、`authentication` 或 `insufficient_balance` 时，保留触发错误的试验和之前的记录，在汇总中写入 `completed: false` 和 `abort_code`，并退出 1。`overloaded`、`timeout` 等调用错误在传输重试结束后计一次执行失败，评测继续。意外异常会中止，汇总保留已完成的试验。
+
+## 切片评估
+
+先用现有流程产出同一 run 的 `highlights.json`（审片前候选）和 `clips.json`（审片后成片）。在仓库根目录运行：
+
+```bash
+python -m evals.run_clip_eval runs/<id> --labels ~/Downloads/silver-daoge-ai.json
+```
+
+刀哥视频的 8 段高光和 3 个水分区由 Claude 标注，未经人工校准。请将结论写成「与 Claude 标注的一致率」。标注属于第三方素材，从本地传入。时间单位为秒，高光读取 `highlights[].id/start/end`，水分区读取 `filler_regions[].range`。
+
+- 时间 IoU 是交集时长除以并集时长。脚本把 IoU ≥ 0.5 的候选配对按 IoU 从高到低处理，一个切片和一段标注各最多用一次。同分时按切片清单顺序、标注 ID 排序。
+- P 是命中数除以切片数，空清单记为 0。R 是被命中的标注数除以标注总数。Agent 最多出 5 条，所以这份标注的召回上限是 5/8。
+- 任一水分区覆盖切片自身时长超过 30% 时，该切片计一次误切。
+- `runs/<id>/clip_eval.json` 为每个切片记录 IoU 最大的标注 ID、IoU 和起止偏差（切片秒数减标注秒数，正值表示切晚了）。IoU 相同时优先选起止偏差绝对值之和较小的标注，再按 ID 排序。`matched_label_id` 记录一对一计分采用的标注，未命中时为 `null`。
