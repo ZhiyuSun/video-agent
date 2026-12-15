@@ -142,7 +142,7 @@ python -m uvicorn service.app:app --host 127.0.0.1 --port 8763 --env-file .env
 打开 `http://127.0.0.1:8763/`，选择视频切片或主题成片。完成后可在网页播放和下载 MP4。
 两类任务共用一个串行 worker 和邀请码配额，每个码按服务本地日期每天最多提交 3 次，
 准入拒绝不扣次数。切片视频须为本人内容并包含音频和画面，上限为 1 GB 和 30 分钟。
-主题成片还需要配置 MiniMax，主题限 1–200 字，目标时长限 15–60 秒。
+主题成片还需要配置 MiniMax。缺少密钥时入口返回 503，主题限 1–200 字，目标时长限 15–60 秒。
 
 `POST /runs` 接收原始视频字节，请求头为 `Content-Type: application/octet-stream`、
 `X-Invite-Code` 和 `X-Own-Content: true`。通过大小、时长等检查后返回 HTTP 202 和 `run_id`。

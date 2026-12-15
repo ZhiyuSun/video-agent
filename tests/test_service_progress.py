@@ -1,4 +1,5 @@
 import json
+import os
 import unittest
 from decimal import Decimal
 from importlib.util import find_spec
@@ -24,6 +25,7 @@ class VideoServiceProgressTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch("service.admission.FFmpeg.probe", return_value=MediaInfo(Decimal(20), True, True)))
+        self.enterContext(patch.dict(os.environ, {"MINIMAX_API_KEY": "fake-minimax"}))
         self.gate = Event()
         self.addCleanup(self.gate.set)
 
@@ -128,6 +130,15 @@ class VideoServiceProgressTests(unittest.TestCase):
         self.assertEqual(client.post("/runs", content=b"file", headers=clip_headers).status_code, 202)
         self.submit(client)
         self.assertEqual(client.post("/runs", content=b"file", headers=clip_headers).status_code, 429)
+
+    def test_missing_minimax_configuration_does_not_create_or_charge_task(self):
+        client = self.client(video_process=lambda *_, **__: [])
+        with patch.dict(os.environ, {"MINIMAX_API_KEY": ""}):
+            response = client.post("/videos", json={"topic": "自行车", "seconds": 50}, headers=self.headers)
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(list(self.root.glob("web-*")), [])
+        for _ in range(3):
+            self.submit(client)
 
     def test_restart_replays_existing_history_and_repairs_torn_tail(self):
         run_dir = self.root / ("web-" + "a" * 32)

@@ -68,8 +68,6 @@ async def read_video_request(request: Request) -> VideoRequest:
 
 def process_video(run_dir: Path, report: Report, *, topic: str, seconds: int) -> list[dict]:
     report("storyboarding")
-    if not os.environ.get("MINIMAX_API_KEY", "").strip():
-        raise JobFailed("服务器尚未配置 MiniMax，无法生成主题视频。")
     result = run_storyboard(topic, seconds, thinking="enabled", run_dir=run_dir)
     if result.status != "success":
         raise JobFailed(f"分镜生成失败（{result.status}）")
@@ -183,6 +181,8 @@ def create_app(
         invite = admission.authorize(request)
         admission.check_available(invite)
         video = await read_video_request(request)
+        if not os.environ.get("MINIMAX_API_KEY", "").strip():
+            raise HTTPException(503, "服务器尚未配置 MiniMax，无法生成主题视频。")
         run_dir = new_run(invite, "video")
         app.state.worker.queue.put((run_dir, partial(video_process, topic=video.topic, seconds=video.seconds)))
         return {"run_id": run_dir.name}
