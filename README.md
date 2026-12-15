@@ -23,11 +23,13 @@ docker compose up -d
 `memory/channels/`。更新代码后，用 `docker compose up -d --build` 重建镜像。
 构建环境访问 PyPI 较慢时，可先运行
 `docker compose build --build-arg PIP_INDEX_URL=https://mirrors.cloud.tencent.com/pypi/simple/`。
+如果部署机已预置 Whisper 权重且无法访问 Hugging Face，可在 `.env` 中设置
+`HF_HUB_OFFLINE=1`，让服务直接使用本地缓存。
 
 主题成片使用同一个镜像。把第一条命令打印的 `storyboard.json` 所在目录传给第二条命令。
 
 ```bash
-docker compose run --rm app python cli.py "自行车为什么不会倒？" --seconds 20 --thinking disabled
+docker compose run --rm app python cli.py "自行车为什么不会倒？用简单的短句解释骑行时的转向和平衡。" --seconds 50 --thinking enabled
 docker compose run --rm app python -m pipeline.video runs/<id>
 ```
 
