@@ -16,6 +16,7 @@ from pydantic_core import InitErrorDetails, PydanticCustomError
 
 
 NonEmptyText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+CharacterName = Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=24)]
 # 旧 run 中 12 段去重配音的实测中位数为 3.47 字/秒，含标点。
 MAX_NARRATION_RATE = Decimal("3.4")
 MAX_DIAGRAM_SHOTS = 2
@@ -31,6 +32,15 @@ def max_narration_chars(seconds: int) -> int:
     return seconds * numerator // denominator
 
 
+class Character(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: CharacterName = Field(description="全片引用这个角色时使用的唯一名称。")
+    appearance: NonEmptyText = Field(
+        max_length=180, description="角色跨镜头保持一致的年龄、脸型、发型、胡须、服装等可见特征。",
+    )
+
+
 class Shot(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -41,6 +51,9 @@ class Shot(BaseModel):
     visual: NonEmptyText = Field(description="本镜的画面描述，写明可见的主体、动作或场景。")
     seconds: int = Field(strict=True, gt=0, description="本镜的播放时长，单位为秒，必须是正整数。")
     source: Literal["image", "diagram"] = Field(default="image", description="普通画面用 image，原理示意图用 diagram。")
+    characters: list[CharacterName] = Field(
+        default_factory=list, max_length=2, description="从 cast 引用本镜实际出场的角色名。无人出场时为空。",
+    )
 
 
 class Storyboard(BaseModel):
@@ -48,6 +61,7 @@ class Storyboard(BaseModel):
 
     title: NonEmptyText = Field(description="视频标题，概括用户指定的主题，不能为空。")
     style: NonEmptyText = Field(description="全片共用的画风，写明画种、色调、光线和构图。", max_length=300)
+    cast: list[Character] = Field(default_factory=list, max_length=8, description="需要跨镜头保持外观的角色设定。")
     shots: list[Shot] = Field(min_length=1, description="按播放顺序排列的分镜，至少包含一镜。")
     total_seconds: int = Field(
         strict=True,
@@ -70,6 +84,17 @@ class Storyboard(BaseModel):
         target_seconds = info.context["target_seconds"]
         actual_seconds = sum(shot.seconds for shot in self.shots)
         errors: list[InitErrorDetails] = []
+
+        cast_names: set[str] = set()
+        for index, character in enumerate(self.cast):
+            if character.name in cast_names:
+                errors.append({
+                    "type": PydanticCustomError("duplicate_character", "角色名「{name}」重复，请保留一份设定",
+                                                {"name": character.name}),
+                    "loc": ("cast", index, "name"),
+                    "input": character.name,
+                })
+            cast_names.add(character.name)
 
         diagram_count = sum(shot.source == "diagram" for shot in self.shots)
         if diagram_count > MAX_DIAGRAM_SHOTS:
@@ -98,6 +123,19 @@ class Storyboard(BaseModel):
             })
 
         for index, shot in enumerate(self.shots):
+            seen: set[str] = set()
+            for position, name in enumerate(shot.characters):
+                if name not in cast_names or name in seen:
+                    error = (
+                        PydanticCustomError("unknown_character", "角色「{name}」未在 cast 定义", {"name": name})
+                        if name not in cast_names else
+                        PydanticCustomError("duplicate_character", "本镜已经引用角色「{name}」", {"name": name})
+                    )
+                    errors.append({
+                        "type": error, "loc": ("shots", index, "characters", position), "input": name,
+                    })
+                seen.add(name)
+
             # 字段校验已去掉首尾空白。
             narration_length = len(shot.narration)
             max_chars = max_narration_chars(shot.seconds)
@@ -132,3 +170,7 @@ class Storyboard(BaseModel):
         if errors:
             raise ValidationError.from_exception_data(type(self).__name__, errors)
         return self
+
+    def characters_for(self, shot: Shot) -> list[Character]:
+        referenced = set(shot.characters)
+        return [character for character in self.cast if character.name in referenced]

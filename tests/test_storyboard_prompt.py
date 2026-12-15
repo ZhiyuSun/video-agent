@@ -43,7 +43,7 @@ class StoryboardPromptTest(unittest.TestCase):
         prompt = render_storyboard_prompt("自行车", 3)
 
         self.assertEqual(prompt, render_storyboard_prompt("自行车", 3))
-        self.assertEqual(prompt.version, "v2")
+        self.assertEqual(prompt.version, "v3")
         self.assertRegex(prompt.fingerprint, r"^[0-9a-f]{64}$")
         self.assertNotEqual(prompt.fingerprint, render_storyboard_prompt("汽车", 3).fingerprint)
         self.assertNotEqual(prompt.fingerprint, render_storyboard_prompt("自行车", 4).fingerprint)
@@ -53,11 +53,20 @@ class StoryboardPromptTest(unittest.TestCase):
         self.assertEqual(prompt.user, baseline.user)
 
     def test_v2_includes_directing_rules_and_required_style(self):
-        system = render_storyboard_prompt("冰为什么浮在水上？", 50).system["content"]
+        system = render_storyboard_prompt("冰为什么浮在水上？", 50, version="v2").system["content"]
         for requirement in ("第 1 镜最多 3 秒", "钩子 → 现象 → 原理 → 后果 → 收尾呼应开头",
                             "全片 6 到 8 镜", "visual 只给一个", "不能要求出现文字、字母或数字"):
             self.assertIn(requirement, system)
         self.assertIn("style", schemas.Storyboard.model_json_schema()["required"])
+
+    def test_v3_adds_character_references_and_keeps_v2_schema_separate(self):
+        current = render_storyboard_prompt("介绍孔子", 30)
+        previous = render_storyboard_prompt("介绍孔子", 30, version="v2")
+        for rule in ('"cast"', '"characters"', '不重复或改写其年龄', '印章、水印', '底色、色板和线条质感'):
+            self.assertIn(rule, current.system["content"])
+        self.assertNotIn('"cast"', previous.system["content"])
+        self.assertNotIn('"characters"', previous.system["content"])
+        self.assertNotEqual(current.fingerprint, previous.fingerprint)
 
     def test_narration_budget_uses_the_schema_rate(self):
         rate = schemas.MAX_NARRATION_RATE

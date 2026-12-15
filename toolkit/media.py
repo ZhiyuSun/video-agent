@@ -67,7 +67,22 @@ class RenderVideoOutput(ToolSchema):
 
 
 def _directed_image_prompt(args: GenerateShotImageInput, ctx: ExecutionContext) -> str:
-    return run_redactor()(f"{ctx.storyboard.style}\n{args.prompt}\n画面中不要出现任何文字。")
+    storyboard = ctx.storyboard
+    redact = run_redactor()
+    if "cast" not in storyboard.model_fields_set:
+        # 旧分镜继续使用原提示词，从而能复用已付费的缓存。
+        return redact(f"{storyboard.style}\n{args.prompt}\n画面中不要出现任何文字。")
+
+    sections = [f"全片画风：{storyboard.style}"]
+    characters = storyboard.characters_for(storyboard.shots[args.shot - 1])
+    if characters:
+        appearances = "\n".join(f"{character.name}：{character.appearance}" for character in characters)
+        sections.append(f"本镜角色设定，保持以下外观：\n{appearances}")
+    sections.extend((
+        f"本镜画面：{args.prompt}",
+        "本镜的主体和动作沿用全片画风与角色外观。画面中不要出现文字、字母、数字、印章、水印、标志或边框。",
+    ))
+    return redact("\n".join(sections))
 
 
 def generate_shot_image(

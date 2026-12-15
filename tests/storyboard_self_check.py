@@ -12,6 +12,7 @@ TARGET_SECONDS = 20
 BICYCLE = {
     "title": "为什么自行车骑起来不会倒？",
     "style": "蓝灰色线描，柔和侧光，主体居中。",
+    "cast": [],
     "shots": [
         {
             "shot": 1,
@@ -19,6 +20,7 @@ BICYCLE = {
             "visual": "同一辆自行车，左边停住后倾斜，右边向前行驶。",
             "seconds": 6,
             "source": "image",
+            "characters": [],
         },
         {
             "shot": 2,
@@ -26,6 +28,7 @@ BICYCLE = {
             "visual": "正面慢镜头标出车身左倾和前轮左转的方向。",
             "seconds": 7,
             "source": "diagram",
+            "characters": [],
         },
         {
             "shot": 3,
@@ -33,6 +36,7 @@ BICYCLE = {
             "visual": "俯视车轮轨迹，放大画出几次小幅转向。",
             "seconds": 7,
             "source": "image",
+            "characters": [],
         },
     ],
     "total_seconds": 20,
