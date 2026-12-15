@@ -21,6 +21,8 @@ docker compose up -d
 打开 <http://localhost:8763/>，上传视频并填写邀请码。首次使用时会下载模型权重和 tokenizer，
 重建容器会复用 `cache/` 下的文件。上传、切片和任务状态保存在 `runs/`，频道偏好保存在
 `memory/channels/`。更新代码后，用 `docker compose up -d --build` 重建镜像。
+构建环境访问 PyPI 较慢时，可先运行
+`docker compose build --build-arg PIP_INDEX_URL=https://mirrors.cloud.tencent.com/pypi/simple/`。
 
 主题成片使用同一个镜像。把第一条命令打印的 `storyboard.json` 所在目录传给第二条命令。
 

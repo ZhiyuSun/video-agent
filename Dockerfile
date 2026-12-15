@@ -11,6 +11,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt requirements-asr.txt requirements-retrieval.txt requirements-service.txt ./
+ARG PIP_INDEX_URL
 RUN python -m pip install --no-cache-dir -r requirements-service.txt -r requirements-retrieval.txt
 
 COPY . .
