@@ -23,6 +23,7 @@ from runtime.events import RunEventLog, read_complete_jsonl
 from runtime.gateway import ModelGateway
 from runtime.pricing import AttemptBilling, CostTotal
 from runtime.token_count import TOKENIZER_NAME, load_token_counter
+from runtime.trace import call_traced, span
 from toolkit.artifacts import write_run_record
 from toolkit.audit import open_audit
 from tools.ffmpeg import resolve_run_path
@@ -155,7 +156,7 @@ def _run_chunk(
         _require_budget(tokens, budget, f"分块 {chunk.number} 第 {len(rounds)} 轮")
         entry["sent"] = True
         try:
-            return model(messages)
+            return call_traced(model, messages)
         finally:
             attempts = billing()
             charges.extend(attempts)
@@ -210,46 +211,51 @@ def propose_highlights(
         return resolve_run_path(run_dir, run_dir / name)
 
     run_dir = run_dir.resolve()
-    transcript = Transcript.model_validate_json(path("transcript.json").read_bytes())
-    template = load_prompt()
-    bounds = preferences.duration
-    system = template.system(schema_json(), bounds.min_seconds, bounds.max_seconds, preferences.title_chars)
-    render_user = partial(template.user, preferences=preferences.prompt_data())
-    wrapper = render_user("")
-    chunks = _plan_chunks(transcript.segments, count_tokens, budget=budget, overlap=overlap,
-                          system=system, render_user=render_user, wrapper=wrapper, bounds=bounds)
-    event_path = path("events.jsonl")
-    all_candidates: list[Highlight] = []
-    costs: list[CostTotal] = []
-    with open_audit(event_path) as stream:
-        rows = read_complete_jsonl(event_path)
-        next_seq = json.loads(rows[-1])["seq"] + 1 if rows else 0
-        events = RunEventLog(stream, run_dir.name, start_seq=next_seq)
-        context_dir = path("highlights.context")
-        context_dir.mkdir(exist_ok=True)
-        for chunk in chunks:
-            candidates, cost = _run_chunk(
-                chunk, model=call_model, count=count_tokens, wrapper=wrapper, budget=budget, billing=billing,
-                report_path=path(f"highlights.context/chunk-{chunk.number:03}.json"), events=events,
-                preferences=preferences,
-            )
-            all_candidates.extend(candidates)
-            costs.append(cost)
+    with span("highlights", run_dir=run_dir, prompt_version=PROMPT_VERSION) as stage:
+        transcript = Transcript.model_validate_json(path("transcript.json").read_bytes())
+        template = load_prompt()
+        bounds = preferences.duration
+        system = template.system(schema_json(), bounds.min_seconds, bounds.max_seconds, preferences.title_chars)
+        render_user = partial(template.user, preferences=preferences.prompt_data())
+        wrapper = render_user("")
+        chunks = _plan_chunks(transcript.segments, count_tokens, budget=budget, overlap=overlap,
+                              system=system, render_user=render_user, wrapper=wrapper, bounds=bounds)
+        event_path = path("events.jsonl")
+        all_candidates: list[Highlight] = []
+        costs: list[CostTotal] = []
+        with open_audit(event_path) as stream:
+            rows = read_complete_jsonl(event_path)
+            next_seq = json.loads(rows[-1])["seq"] + 1 if rows else 0
+            events = RunEventLog(stream, run_dir.name, start_seq=next_seq)
+            context_dir = path("highlights.context")
+            context_dir.mkdir(exist_ok=True)
+            for chunk in chunks:
+                with span("highlights.chunk", chunk=chunk.number, first_id=chunk.first_id,
+                          last_id=chunk.last_id) as chunk_span:
+                    candidates, cost = _run_chunk(
+                        chunk, model=call_model, count=count_tokens, wrapper=wrapper, budget=budget, billing=billing,
+                        report_path=path(f"highlights.context/chunk-{chunk.number:03}.json"), events=events,
+                        preferences=preferences,
+                    )
+                    chunk_span["candidates"] = [item.model_dump() for item in candidates]
+                all_candidates.extend(candidates)
+                costs.append(cost)
 
-        output = {
-            "prompt_version": PROMPT_VERSION,
-            "audio_sha256": transcript.audio_sha256,
-            "channel_preferences": preferences.model_dump(mode="json"),
-            "tokenizer": tokenizer,
-            "budget_tokens": budget,
-            "overlap_segments": overlap,
-            "chunks": len(chunks),
-            "candidate_count_before_merge": len(all_candidates),
-            "cost": asdict(CostTotal.combine(costs)),
-            "highlights": [item.model_dump() for item in merge_candidates(all_candidates, limit)],
-        }
-        write_run_record(path("highlights.json"), output)
-        return output
+            output = {
+                "prompt_version": PROMPT_VERSION,
+                "audio_sha256": transcript.audio_sha256,
+                "channel_preferences": preferences.model_dump(mode="json"),
+                "tokenizer": tokenizer,
+                "budget_tokens": budget,
+                "overlap_segments": overlap,
+                "chunks": len(chunks),
+                "candidate_count_before_merge": len(all_candidates),
+                "cost": asdict(CostTotal.combine(costs)),
+                "highlights": [item.model_dump() for item in merge_candidates(all_candidates, limit)],
+            }
+            stage["selected"] = output["highlights"]
+            write_run_record(path("highlights.json"), output)
+            return output
 
 
 def main(argv: list[str] | None = None) -> int:
