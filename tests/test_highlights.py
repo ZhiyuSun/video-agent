@@ -100,7 +100,7 @@ class HighlightsTests(unittest.TestCase):
     def test_chunks_cover_every_sentence_and_overlap(self):
         self.write_transcript(["字幕 " + "文本" * 25] * 75)
         model = Mock(return_value=response())
-        result = propose_highlights(self.run_dir, call_model=model, count_tokens=len, budget=2400, overlap=3)
+        result = propose_highlights(self.run_dir, call_model=model, count_tokens=len, budget=2400)
         reports = [json.loads(file.read_text()) for file in
                    sorted((self.run_dir / "highlights.context").glob("*.json"))]
         self.assertGreater(len(reports), 1)
@@ -109,8 +109,16 @@ class HighlightsTests(unittest.TestCase):
         self.assertEqual(reports[0]["start_segment_id"], 0)
         self.assertEqual(reports[-1]["end_segment_id"], 74)
         for previous, current in zip(reports, reports[1:]):
-            self.assertEqual(current["start_segment_id"], previous["end_segment_id"] - 2)
+            self.assertEqual(current["start_segment_id"], previous["end_segment_id"] - 8)
+        self.assertEqual(result["overlap_seconds"], 90)
         self.assertTrue(all(report["rounds"][0]["total_tokens"] <= 2400 for report in reports))
+
+    def test_budget_rejects_before_calls_if_required_overlap_cannot_fit(self):
+        self.write_transcript(["字幕 " + "文本" * 120] * 20)
+        model = Mock()
+        with self.assertRaisesRegex(ContextBudgetExceeded, "保留 90 秒重叠"):
+            propose_highlights(self.run_dir, call_model=model, count_tokens=len, budget=2400)
+        model.assert_not_called()
 
     def test_repair_is_rejected_if_full_request_exceeds_budget(self):
         self.write_transcript(["字幕"])

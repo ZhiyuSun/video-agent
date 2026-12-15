@@ -3,6 +3,7 @@
 import argparse
 import json
 from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 
 from agent.clip_query import PROMPT_VERSION, select_clip
@@ -15,6 +16,7 @@ from pipeline.retrieval import EMBEDDING_MODEL, Embedder, Passage, RetrievalInde
 from pipeline.transcript import Transcript, source_identity
 from runtime.events import RunEventLog, read_complete_jsonl
 from runtime.gateway import ModelGateway
+from runtime.trace import call_traced, span
 from toolkit.artifacts import write_run_record
 from toolkit.audit import open_audit
 from toolkit.cache import CACHE_ROOT, cache_key
@@ -76,8 +78,9 @@ def create_query_clip(
             rounds.append({"round": number, **asdict(result)})
 
         try:
-            candidate = select_clip(query, transcript.segments, windows, call_model,
-                                    on_round_end=record_round, preferences=preferences)
+            with span("clip_query.selection", run_dir=renderer.run_dir, windows=windows):
+                candidate = select_clip(query, transcript.segments, windows, partial(call_traced, call_model),
+                                        on_round_end=record_round, preferences=preferences)
         except (GenerationCallFailed, GenerationExhausted):
             events.append("clip_query.selection_failed", {"rounds": rounds, "index_cache_hit": index.cache_hit})
             raise

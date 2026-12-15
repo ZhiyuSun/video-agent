@@ -29,7 +29,7 @@ python clip_cli.py "/path/to/video.mp4" --model base --language zh
 python -m pipeline.highlights runs/clip-… --thinking disabled
 ```
 
-默认按 3400 token 的输入预算在字幕边界分块，相邻块最多重叠 12 条字幕。可以用 `--budget-tokens` 和 `--overlap-segments` 调整。默认使用 DeepSeek V4 tokenizer，首次下载后保存在 `cache/tokenizers/`。其他路由可通过 `--tokenizer` 指定本地 tokenizer JSON。每块的 `highlights.context/chunk-*.json` 记录字幕 ID 范围、各部分估算 token、校验轮数和 API 用量。超预算的请求直接报错，字幕不会被截断。
+默认按 3400 token 的输入预算在字幕边界分块，相邻块按时间重叠，默认以候选最长时长为下限（90 秒，频道规则可以收窄）。可以用 `--budget-tokens` 调整预算，用 `--overlap-seconds` 增加重叠。预算无法同时保留所需重叠和下一句时，会在调用模型前报错。默认使用 DeepSeek V4 tokenizer，首次下载后保存在 `cache/tokenizers/`。其他路由可通过 `--tokenizer` 指定本地 tokenizer JSON。每块的 `highlights.context/chunk-*.json` 记录字幕 ID 范围、各部分估算 token、校验轮数和 API 用量。超预算的请求直接报错，字幕不会被截断。
 
 每块提取最多 3 条候选。代码按句子时间验证 15–90 秒的片段，优先保留高分片段并去除时间重叠。同分优先选入选次数少的块，块的入选次数也相同时优先补离已选片段较远的位置。结果按时间写入 `highlights.json`，默认保留至多 5 条，可用 `--limit` 设为 3–5。每块向 `events.jsonl` 追加一条 `highlights.chunk_finished` 事件，附带已知美元费用和未知费用调用数。这个命令只生成候选记录，切片在后续步骤执行。
 
@@ -42,6 +42,10 @@ python -m pipeline.clips runs/clip-… "/path/to/original.mp4" --thinking disabl
 传入生成该 run 字幕的原始视频。审片先读 `highlights.json` 和 `transcript.json`，逐条比较片内字幕与前后各最多 10 句的片外字幕。模型检查是否有实质内容、开头是否引出话题、结尾是否讲完，并为每项给出理由。缺实质内容时必须丢弃，首尾有缺陷时尝试调整切点。
 
 每条候选最多审 2 轮。未复审的新切点不会出片。若轮次用尽仍有首尾问题，保留最近一次确认有实质内容且时长合规的切点。`clip_review.json` 用 `boundary_fallback` 和 `fallback_round` 记录这种放行，并保留逐轮检查、判决和被替换的切点。
+
+用 `python -m tools.trace_view runs/<id>` 查看切片任务的阶段树、耗时和模型费用。
+`trace.jsonl` 还记录分块范围、候选的逐轮审片结果和最终切点。脱敏后的完整模型输入和输出单独保存在
+`trace/<span_id>.json`，其中可能含有视频字幕，请按源素材的权限管理这些本地文件。
 
 通过后才重新编码到 `clips/clip_01.mp4` 等文件。逐句字幕使用 ASR 的时间戳减去片段起点，烧录时可通过 `--font` 指定 CJK 字体。每条 MP4 都需通过 ffprobe 的音视频流和时长校验，最终 `clips.json` 记录实际切点、计划与实测时长、文件路径和 SHA-256。
 源视频已有烧录字幕时，可传入 `--source-caption-height 92` 先遮挡成片底部 92 像素，再烧录新字幕。

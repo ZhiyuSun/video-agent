@@ -23,12 +23,12 @@ from runtime.events import RunEventLog, read_complete_jsonl
 from runtime.gateway import ModelGateway
 from runtime.pricing import AttemptBilling, CostTotal
 from runtime.token_count import TOKENIZER_NAME, load_token_counter
+from runtime.trace import call_traced, span
 from toolkit.artifacts import write_run_record
 from toolkit.audit import open_audit
 from tools.ffmpeg import resolve_run_path
 
 DEFAULT_BUDGET = 3400
-DEFAULT_OVERLAP = 12
 REPAIR_RESERVE = 600
 # 不同路由的消息封装略有区别，给每条消息预留额外空间。
 MESSAGE_OVERHEAD = 8
@@ -86,7 +86,7 @@ def _context_parts(
 
 
 def _plan_chunks(
-    segments: list[TranscriptSegment], count: TokenCounter, *, budget: int, overlap: int,
+    segments: list[TranscriptSegment], count: TokenCounter, *, budget: int, overlap_seconds: int,
     system: str, render_user: Callable[[str], str], wrapper: str,
     bounds: DurationRange,
 ) -> list[Chunk]:
@@ -106,16 +106,20 @@ def _plan_chunks(
         _require_budget(fixed + cost, budget, f"字幕 [{segment.id}]")
 
     chunks: list[Chunk] = []
-    start = end = 0
+    starts = [segment.start for segment in segments]
+    ends = [segment.end for segment in segments]
+    end = 0
     while end < len(segments):
-        # 单句可以占用修复预留空间，但绝不超过完整请求预算。
-        target = max(budget - REPAIR_RESERVE, fixed + row_costs[end])
-        start = max(start + 1, end - overlap) if chunks else 0
+        # 跨过上块末尾的合法片段，起点一定晚于这个边界。
+        cutoff = ends[end - 1] - overlap_seconds if end else 0
+        start = max(0, bisect_right(starts, cutoff, hi=end) - 1)
         used = sum(row_costs[start:end])
-        while start < end and fixed + used + row_costs[end] > target:
-            used -= row_costs[start]
-            start += 1
-        previous_end = end
+        minimum_end = end + 1 if end else min(len(segments), bisect_left(ends, starts[0] + overlap_seconds) + 1)
+        # 首块也须提供足够的后缀供下一块重叠，必要时使用修复预留空间。
+        minimum = fixed + used + sum(row_costs[end:minimum_end])
+        label = f"分块 {len(chunks) + 1} 保留 {overlap_seconds} 秒重叠"
+        _require_budget(minimum, budget, label)
+        target = max(budget - REPAIR_RESERVE, minimum)
         while end < len(segments) and fixed + used + row_costs[end] <= target:
             used += row_costs[end]
             end += 1
@@ -129,12 +133,9 @@ def _plan_chunks(
             tokens = sum(_context_parts(messages, subtitles, wrapper, count).values())
             if tokens <= budget:
                 break
-            if end > previous_end + 1:
-                end -= 1
-            elif start < previous_end:
-                start += 1
-            else:
-                _require_budget(tokens, budget, f"字幕 [{segments[start].id}]")
+            if end == minimum_end:
+                _require_budget(tokens, budget, label)
+            end -= 1
         chunks.append(Chunk(len(chunks) + 1, segments[start:end], subtitles, messages))
     return chunks
 
@@ -155,7 +156,7 @@ def _run_chunk(
         _require_budget(tokens, budget, f"分块 {chunk.number} 第 {len(rounds)} 轮")
         entry["sent"] = True
         try:
-            return model(messages)
+            return call_traced(model, messages)
         finally:
             attempts = billing()
             charges.extend(attempts)
@@ -200,63 +201,72 @@ def _run_chunk(
 def propose_highlights(
     run_dir: Path, *, call_model: ModelCall, count_tokens: TokenCounter,
     billing: Callable[[], list[AttemptBilling]] = list, budget: int = DEFAULT_BUDGET,
-    overlap: int = DEFAULT_OVERLAP, limit: int = 5, tokenizer: str | None = None,
+    overlap_seconds: int | None = None, limit: int = 5, tokenizer: str | None = None,
     preferences: ChannelPreferences = NO_PREFERENCES,
 ) -> dict:
-    if budget <= 0 or overlap < 0 or not 3 <= limit <= 5:
-        raise ValueError("预算须为正数、重叠须为非负数、候选上限须为 3–5")
+    bounds = preferences.duration
+    if overlap_seconds is None:
+        overlap_seconds = bounds.max_seconds
+    if budget <= 0 or overlap_seconds < bounds.max_seconds or not 3 <= limit <= 5:
+        raise ValueError(f"预算须为正数、重叠须至少为 {bounds.max_seconds} 秒、候选上限须为 3–5")
 
     def path(name: str) -> Path:
         return resolve_run_path(run_dir, run_dir / name)
 
     run_dir = run_dir.resolve()
-    transcript = Transcript.model_validate_json(path("transcript.json").read_bytes())
-    template = load_prompt()
-    bounds = preferences.duration
-    system = template.system(schema_json(), bounds.min_seconds, bounds.max_seconds, preferences.title_chars)
-    render_user = partial(template.user, preferences=preferences.prompt_data())
-    wrapper = render_user("")
-    chunks = _plan_chunks(transcript.segments, count_tokens, budget=budget, overlap=overlap,
-                          system=system, render_user=render_user, wrapper=wrapper, bounds=bounds)
-    event_path = path("events.jsonl")
-    all_candidates: list[Highlight] = []
-    costs: list[CostTotal] = []
-    with open_audit(event_path) as stream:
-        rows = read_complete_jsonl(event_path)
-        next_seq = json.loads(rows[-1])["seq"] + 1 if rows else 0
-        events = RunEventLog(stream, run_dir.name, start_seq=next_seq)
-        context_dir = path("highlights.context")
-        context_dir.mkdir(exist_ok=True)
-        for chunk in chunks:
-            candidates, cost = _run_chunk(
-                chunk, model=call_model, count=count_tokens, wrapper=wrapper, budget=budget, billing=billing,
-                report_path=path(f"highlights.context/chunk-{chunk.number:03}.json"), events=events,
-                preferences=preferences,
-            )
-            all_candidates.extend(candidates)
-            costs.append(cost)
+    with span("highlights", run_dir=run_dir, prompt_version=PROMPT_VERSION,
+              overlap_seconds=overlap_seconds) as stage:
+        transcript = Transcript.model_validate_json(path("transcript.json").read_bytes())
+        template = load_prompt()
+        system = template.system(schema_json(), bounds.min_seconds, bounds.max_seconds, preferences.title_chars)
+        render_user = partial(template.user, preferences=preferences.prompt_data())
+        wrapper = render_user("")
+        chunks = _plan_chunks(transcript.segments, count_tokens, budget=budget, overlap_seconds=overlap_seconds,
+                              system=system, render_user=render_user, wrapper=wrapper, bounds=bounds)
+        event_path = path("events.jsonl")
+        all_candidates: list[Highlight] = []
+        costs: list[CostTotal] = []
+        with open_audit(event_path) as stream:
+            rows = read_complete_jsonl(event_path)
+            next_seq = json.loads(rows[-1])["seq"] + 1 if rows else 0
+            events = RunEventLog(stream, run_dir.name, start_seq=next_seq)
+            context_dir = path("highlights.context")
+            context_dir.mkdir(exist_ok=True)
+            for chunk in chunks:
+                with span("highlights.chunk", chunk=chunk.number, first_id=chunk.first_id,
+                          last_id=chunk.last_id, start=chunk.segments[0].start,
+                          end=chunk.segments[-1].end) as chunk_span:
+                    candidates, cost = _run_chunk(
+                        chunk, model=call_model, count=count_tokens, wrapper=wrapper, budget=budget, billing=billing,
+                        report_path=path(f"highlights.context/chunk-{chunk.number:03}.json"), events=events,
+                        preferences=preferences,
+                    )
+                    chunk_span["candidates"] = [item.model_dump() for item in candidates]
+                all_candidates.extend(candidates)
+                costs.append(cost)
 
-        output = {
-            "prompt_version": PROMPT_VERSION,
-            "audio_sha256": transcript.audio_sha256,
-            "channel_preferences": preferences.model_dump(mode="json"),
-            "tokenizer": tokenizer,
-            "budget_tokens": budget,
-            "overlap_segments": overlap,
-            "chunks": len(chunks),
-            "candidate_count_before_merge": len(all_candidates),
-            "cost": asdict(CostTotal.combine(costs)),
-            "highlights": [item.model_dump() for item in merge_candidates(all_candidates, limit)],
-        }
-        write_run_record(path("highlights.json"), output)
-        return output
+            output = {
+                "prompt_version": PROMPT_VERSION,
+                "audio_sha256": transcript.audio_sha256,
+                "channel_preferences": preferences.model_dump(mode="json"),
+                "tokenizer": tokenizer,
+                "budget_tokens": budget,
+                "overlap_seconds": overlap_seconds,
+                "chunks": len(chunks),
+                "candidate_count_before_merge": len(all_candidates),
+                "cost": asdict(CostTotal.combine(costs)),
+                "highlights": [item.model_dump() for item in merge_candidates(all_candidates, limit)],
+            }
+            stage["selected"] = output["highlights"]
+            write_run_record(path("highlights.json"), output)
+            return output
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="从已有 ASR 字幕提取高光候选")
     parser.add_argument("run_dir", type=Path)
     parser.add_argument("--budget-tokens", type=int, default=DEFAULT_BUDGET)
-    parser.add_argument("--overlap-segments", type=int, default=DEFAULT_OVERLAP)
+    parser.add_argument("--overlap-seconds", type=int, help="字幕重叠下限，默认取候选最长时长")
     parser.add_argument("--limit", type=int, choices=range(3, 6), default=5)
     parser.add_argument("--tokenizer", type=Path, help="本地 tokenizer.json，默认使用 DeepSeek V4 tokenizer")
     parser.add_argument("--thinking", choices=("enabled", "disabled"), default="disabled")
@@ -270,7 +280,7 @@ def main(argv: list[str] | None = None) -> int:
 
         result = propose_highlights(
             args.run_dir.resolve(), call_model=gateway, count_tokens=load_token_counter(args.tokenizer),
-            billing=billing, budget=args.budget_tokens, overlap=args.overlap_segments,
+            billing=billing, budget=args.budget_tokens, overlap_seconds=args.overlap_seconds,
             limit=args.limit, tokenizer=args.tokenizer.name if args.tokenizer else TOKENIZER_NAME,
             preferences=load_channel(args.channel),
         )

@@ -12,6 +12,7 @@ from opencc import OpenCC
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from runtime.events import RunEventLog, read_complete_jsonl
+from runtime.trace import span
 from toolkit.artifacts import write_atomic, write_run_record
 from toolkit.audit import open_audit
 from toolkit.cache import CACHE_ROOT, cache_key
@@ -129,53 +130,56 @@ def transcribe_run(
     def path(name: str) -> Path:
         return renderer.path_in_run(renderer.run_dir / name)
 
-    event_path = path("events.jsonl")
-    # 同一个 run 的音频、断点和事件由一个进程持有，进程退出时系统释放锁。
-    with open_audit(event_path) as event_stream:
-        messages = read_complete_jsonl(event_path)
-        seq = json.loads(messages[-1])["seq"] + 1 if messages else 0
-        events = RunEventLog(event_stream, renderer.run_dir.name, start_seq=seq)
-        events.append("run.started", {"video": video.name, "model": model, "language": language})
-        try:
-            audio = path("audio.wav")
-            renderer.extract_clip_audio(video, audio)
-            with audio.open("rb") as stream:
-                audio_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
-            with wave.open(str(audio), "rb") as stream:
-                duration = stream.getnframes() / stream.getframerate()
-            identity = {"audio_sha256": audio_sha256, "model": model, "language": language}
-            cache = cache_root / f"{cache_key(identity)}.json"
-            source = source_identity(video)
-            write_run_record(path("clip_source.json"), source | {"audio_sha256": audio_sha256})
-            output = path("transcript.json")
-            finished = _load_finished(cache, identity, duration) or _load_finished(output, identity, duration)
-            if finished is not None:
-                finished = _publish_transcript(output, finished)
-                events.append("asr.cache_hit", {"segments": len(finished.segments), "audio_sha256": audio_sha256})
-                events.append("run.completed", {"segments": len(finished.segments)})
-                return finished
+    with span("transcribe", run_dir=renderer.run_dir, model=model, language=language) as stage:
+        event_path = path("events.jsonl")
+        # 同一个 run 的音频、断点和事件由一个进程持有，进程退出时系统释放锁。
+        with open_audit(event_path) as event_stream:
+            messages = read_complete_jsonl(event_path)
+            seq = json.loads(messages[-1])["seq"] + 1 if messages else 0
+            events = RunEventLog(event_stream, renderer.run_dir.name, start_seq=seq)
+            events.append("run.started", {"video": video.name, "model": model, "language": language})
+            try:
+                audio = path("audio.wav")
+                renderer.extract_clip_audio(video, audio)
+                with audio.open("rb") as stream:
+                    audio_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
+                with wave.open(str(audio), "rb") as stream:
+                    duration = stream.getnframes() / stream.getframerate()
+                identity = {"audio_sha256": audio_sha256, "model": model, "language": language}
+                cache = cache_root / f"{cache_key(identity)}.json"
+                source = source_identity(video)
+                write_run_record(path("clip_source.json"), source | {"audio_sha256": audio_sha256})
+                output = path("transcript.json")
+                finished = _load_finished(cache, identity, duration) or _load_finished(output, identity, duration)
+                if finished is not None:
+                    finished = _publish_transcript(output, finished)
+                    events.append("asr.cache_hit", {"segments": len(finished.segments), "audio_sha256": audio_sha256})
+                    events.append("run.completed", {"segments": len(finished.segments)})
+                    stage.update(cache_hit=True, segments=len(finished.segments), audio_sha256=audio_sha256)
+                    return finished
 
-            partial, binding = path("transcript.partial.jsonl"), path("transcript.input.json")
-            current = json.dumps(identity, sort_keys=True).encode("utf-8")
-            if not binding.exists() or binding.read_bytes() != current:
-                output.unlink(missing_ok=True)
-                partial.unlink(missing_ok=True)
-                write_atomic(binding, current)
-            segments = [TranscriptSegment.model_validate_json(line) for line in read_complete_jsonl(partial)]
-            transcript = Transcript(**identity, segments=segments)
-            offset = segments[-1].end if segments else 0.0
-            if offset > duration:
-                raise ValueError("转写断点超过音频末尾")
-            if segments:
-                events.append("asr.resumed", {"offset": offset, "next_id": len(segments)})
-            _recognize(audio, partial, transcript, renderer=renderer, duration=duration,
-                       transcribe=transcribe, offset=offset, events=events)
-            content = (transcript.model_dump_json(indent=2) + "\n").encode("utf-8")
-            cache_root.mkdir(parents=True, exist_ok=True)
-            write_atomic(cache, content)
-            transcript = _publish_transcript(output, transcript)
-            events.append("run.completed", {"segments": len(transcript.segments)})
-            return transcript
-        except (Exception, KeyboardInterrupt) as exc:
-            events.append("run.failed", {"error_class": type(exc).__name__})
-            raise
+                partial, binding = path("transcript.partial.jsonl"), path("transcript.input.json")
+                current = json.dumps(identity, sort_keys=True).encode("utf-8")
+                if not binding.exists() or binding.read_bytes() != current:
+                    output.unlink(missing_ok=True)
+                    partial.unlink(missing_ok=True)
+                    write_atomic(binding, current)
+                segments = [TranscriptSegment.model_validate_json(line) for line in read_complete_jsonl(partial)]
+                transcript = Transcript(**identity, segments=segments)
+                offset = segments[-1].end if segments else 0.0
+                if offset > duration:
+                    raise ValueError("转写断点超过音频末尾")
+                if segments:
+                    events.append("asr.resumed", {"offset": offset, "next_id": len(segments)})
+                _recognize(audio, partial, transcript, renderer=renderer, duration=duration,
+                           transcribe=transcribe, offset=offset, events=events)
+                content = (transcript.model_dump_json(indent=2) + "\n").encode("utf-8")
+                cache_root.mkdir(parents=True, exist_ok=True)
+                write_atomic(cache, content)
+                transcript = _publish_transcript(output, transcript)
+                events.append("run.completed", {"segments": len(transcript.segments)})
+                stage.update(cache_hit=False, segments=len(transcript.segments), audio_sha256=audio_sha256)
+                return transcript
+            except (Exception, KeyboardInterrupt) as exc:
+                events.append("run.failed", {"error_class": type(exc).__name__})
+                raise

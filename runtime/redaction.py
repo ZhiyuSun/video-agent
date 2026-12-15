@@ -15,7 +15,7 @@ def secret_redactor(*secrets: str) -> Callable[[str], str]:
 
 
 def run_redactor() -> Callable[[str], str]:
-    return secret_redactor(*(os.environ.get(name, "").strip() for name in ("MINIMAX_API_KEY", "LLM_API_KEY")))
+    return secret_redactor(*(os.environ.get(name, "").strip() for name in ("MINIMAX_API_KEY", "LLM_API_KEY", "LLM_FALLBACK_API_KEY")))
 
 
 def redact_text_values(value: object, redact: Callable[[str], str]) -> object:
