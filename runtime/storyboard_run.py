@@ -56,14 +56,18 @@ def run_storyboard(
     thinking: Literal["enabled", "disabled"] | None = None,
     max_seconds: float = DEFAULT_MAX_SECONDS,
     clock: Callable[[], float] = monotonic,
+    run_dir: Path | None = None,
 ) -> StoryboardRun:
     """生成一次分镜并写入与 CLI 一致的运行产物。"""
     if not isfinite(max_seconds) or max_seconds <= 0:
         raise ValueError("max_seconds 必须是有限的正数")
     started_at = datetime.now(timezone.utc)
     started = clock()
-    run_dir = Path("runs") / started_at.strftime("%Y%m%dT%H%M%S.%fZ")
-    run_dir.mkdir(parents=True)
+    if run_dir is None:
+        run_dir = Path("runs") / started_at.strftime("%Y%m%dT%H%M%S.%fZ")
+        run_dir.mkdir(parents=True)
+    else:
+        run_dir.mkdir(parents=True, exist_ok=True)
     with (run_dir / "events.jsonl").open("a", encoding="utf-8") as stream:
         events = RunEventLog(stream, run_dir.name)
         events.append("run.started", {})

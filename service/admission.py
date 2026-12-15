@@ -34,11 +34,15 @@ class Admission:
         code = request.headers.get("x-invite-code", "").strip().encode()
         if not any(compare_digest(code, allowed) for allowed in self.codes):
             raise HTTPException(403, "邀请码错误")
+        return hashlib.sha256(code).hexdigest()
+
+    def authorize_upload(self, request: Request) -> str:
+        invite = self.authorize(request)
         if request.headers.get("x-own-content") != "true":
             raise HTTPException(422, "请确认视频是本人内容")
         if request.headers.get("content-type") != "application/octet-stream":
             raise HTTPException(415, "请直接上传视频文件")
-        return hashlib.sha256(code).hexdigest()
+        return invite
 
     @contextmanager
     def reserve(self, invite: str) -> Iterator[None]:
