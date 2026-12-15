@@ -1,0 +1,12 @@
+services:
+  app:
+    build: .
+    env_file: .env
+    ports:
+      - "127.0.0.1:8763:8763"
+    restart: unless-stopped
+    volumes:
+      - ./runs:/app/runs
+      - ./cache:/app/cache
+      # Mount channel data without replacing the Python memory package.
+      - ./memory/channels:/app/memory/channels
