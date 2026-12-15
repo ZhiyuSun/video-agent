@@ -37,6 +37,8 @@ def _print_tree(rows: list[dict]) -> None:
                 labels.append(f"{key}={attrs[key]}")
         if "first_id" in attrs:
             labels.append(f"ids={attrs['first_id']}–{attrs['last_id']}")
+        if row["name"] == "highlights.chunk" and "start" in attrs:
+            labels.append(f"time={attrs['start']:.2f}–{attrs['end']:.2f}s")
         label = f" ({', '.join(labels)})" if labels else ""
         print(f"{prefix}{'└── ' if last else '├── '}{row['name']}{label}  {row['elapsed_seconds']:.3f}s  {fee}{status}")
         nested = children[row["span_id"]]
