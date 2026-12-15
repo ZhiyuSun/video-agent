@@ -6,6 +6,33 @@
 
 分镜生成链路的分层和调用顺序见 [架构演进](docs/architecture/README.md)，每个阶段一份快照。
 
+## 一键启动
+
+准备好 Docker 和 Compose。复制模板后，先填写 `.env` 里的 `LLM_*` 主路由配置和
+`CLIP_INVITE_CODES`，再启动服务。主题成片还需要对应站点的 `MINIMAX_API_KEY` 和
+`MINIMAX_BASE_URL`。
+
+```bash
+git clone https://github.com/ZhiyuSun/video-agent.git && cd video-agent
+cp .env.example .env
+docker compose up -d
+```
+
+打开 <http://localhost:8763/>，上传视频并填写邀请码。首次使用时会下载模型权重和 tokenizer，
+重建容器会复用 `cache/` 下的文件。上传、切片和任务状态保存在 `runs/`，频道偏好保存在
+`memory/channels/`。更新代码后，用 `docker compose up -d --build` 重建镜像。
+
+主题成片使用同一个镜像。把第一条命令打印的 `storyboard.json` 所在目录传给第二条命令。
+
+```bash
+docker compose run --rm app python cli.py "自行车为什么不会倒？" --seconds 20 --thinking disabled
+docker compose run --rm app python -m pipeline.video runs/<id>
+```
+
+生成的 `final.mp4` 在宿主机的对应 run 目录。网页使用单进程服务，同一个 `runs/` 目录只允许
+一个服务进程，部署时保持单副本。端口只绑定本机，已有反向代理可继续转发到
+`127.0.0.1:8763`。Compose 停止容器默认给 10 秒退出时间，未完成的任务会在下次启动时标记失败。
+
 ## 长视频转写
 
 ```bash

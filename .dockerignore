@@ -1,0 +1,13 @@
+.git
+.agents
+.codex
+.idea
+.DS_Store
+**/.DS_Store
+.env*
+!.env.example
+runs/
+cache/
+.venv/
+memory/channels/
+**/__pycache__/
