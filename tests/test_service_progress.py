@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic, sleep
+from types import SimpleNamespace
 from unittest.mock import patch
 
 if find_spec("fastapi") is None:
@@ -14,7 +15,7 @@ if find_spec("fastapi") is None:
 
 from fastapi.testclient import TestClient
 
-from service.app import create_app
+from service.app import create_app, process_video
 from service.jobs import read_progress
 from tools.ffmpeg import MediaInfo
 
@@ -80,6 +81,19 @@ class VideoServiceProgressTests(unittest.TestCase):
         self.assertEqual(client.get(path + "/events", headers={"Last-Event-ID": "bad"}).status_code, 400)
         self.assertEqual(client.get(path + "/video", headers={"Range": "bytes=0-1"}).content, b"vi")
         self.assertEqual(calls, [("自行车", 50)])
+
+    def test_web_pipeline_reuses_run_directory_and_sets_thinking_by_stage(self):
+        storyboard = SimpleNamespace(shots=[object()])
+        stages = []
+        report = stages.append
+        with (
+            patch("service.app.run_storyboard", return_value=SimpleNamespace(status="success", storyboard=storyboard)) as plan,
+            patch("service.app.generate_video") as generate,
+        ):
+            self.assertEqual(process_video(self.root, report, topic="自行车", seconds=50), [])
+        plan.assert_called_once_with("自行车", 50, thinking="enabled", run_dir=self.root)
+        generate.assert_called_once_with(self.root, report=report, thinking="disabled")
+        self.assertEqual(stages, ["storyboarding"])
 
     def test_active_and_queued_cancel_are_serial_and_check_owner(self):
         calls = []
