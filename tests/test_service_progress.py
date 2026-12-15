@@ -89,10 +89,11 @@ class VideoServiceProgressTests(unittest.TestCase):
         with (
             patch("service.app.run_storyboard", return_value=SimpleNamespace(status="success", storyboard=storyboard)) as plan,
             patch("service.app.generate_video") as generate,
+            patch.dict(os.environ, {"VIDEO_AGENT_SYNC_VOICE": "1"}),
         ):
             self.assertEqual(process_video(self.root, report, topic="自行车", seconds=50), [])
         plan.assert_called_once_with("自行车", 50, thinking="enabled", run_dir=self.root)
-        generate.assert_called_once_with(self.root, report=report, thinking="disabled")
+        generate.assert_called_once_with(self.root, report=report, thinking="disabled", sync_voice=True)
         self.assertEqual(stages, ["storyboarding"])
 
     def test_active_and_queued_cancel_are_serial_and_check_owner(self):

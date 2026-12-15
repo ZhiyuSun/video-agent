@@ -143,6 +143,8 @@ python -m uvicorn service.app:app --host 127.0.0.1 --port 8763 --env-file .env
 两类任务共用一个串行 worker 和邀请码配额，每个码按服务本地日期每天最多提交 3 次，
 准入拒绝不扣次数。切片视频须为本人内容并包含音频和画面，上限为 1 GB 和 30 分钟。
 主题成片还需要配置 MiniMax。缺少密钥时入口返回 503，主题限 1–200 字，目标时长限 15–60 秒。
+网页默认使用 MiniMax 异步配音。如果供应商的异步任务长时间处于 Processing，可设置
+`VIDEO_AGENT_SYNC_VOICE=1` 让新网页任务使用同步配音。已提交的异步任务仍可用原任务号查询。
 
 `POST /runs` 接收原始视频字节，请求头为 `Content-Type: application/octet-stream`、
 `X-Invite-Code` 和 `X-Own-Content: true`。通过大小、时长等检查后返回 HTTP 202 和 `run_id`。

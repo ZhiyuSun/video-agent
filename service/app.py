@@ -73,7 +73,9 @@ def process_video(run_dir: Path, report: Report, *, topic: str, seconds: int) ->
         raise JobFailed(f"分镜生成失败（{result.status}）")
     if result.storyboard is None or len(result.storyboard.shots) > 8:
         raise JobFailed("主题成片最多支持 8 镜，请缩小主题范围后重试。")
-    generate_video(run_dir, report=report, thinking="disabled")
+    generate_video(
+        run_dir, report=report, thinking="disabled", sync_voice=os.environ.get("VIDEO_AGENT_SYNC_VOICE") == "1",
+    )
     return []
 
 
