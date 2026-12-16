@@ -60,7 +60,9 @@ python clip_cli.py "/path/to/video.mp4" --model base --language zh
 python -m pipeline.highlights runs/clip-… --thinking disabled
 ```
 
-默认按 3400 token 的输入预算在字幕边界分块，相邻块按时间重叠，默认以候选最长时长为下限（90 秒，频道规则可以收窄）。可以用 `--budget-tokens` 调整预算，用 `--overlap-seconds` 增加重叠。预算无法同时保留所需重叠和下一句时，会在调用模型前报错。默认使用 DeepSeek V4 tokenizer，首次下载后保存在 `cache/tokenizers/`。其他路由可通过 `--tokenizer` 指定本地 tokenizer JSON。每块的 `highlights.context/chunk-*.json` 记录字幕 ID 范围、各部分估算 token、校验轮数和 API 用量。超预算的请求直接报错，字幕不会被截断。
+分块前，模型用 Skill 目录和开头约三分钟的字幕选择一份剪辑方法。程序只加载选中的 `skills/<名称>/SKILL.md` 正文，并用于本次所有分块。要增加剪辑方法，可以在 `skills/` 下添加符合 Agent Skills 格式的目录。`highlights.json` 记下所用 Skill 的名称和 SHA-256，`trace_view` 还会显示选择理由、文件路径和字节数。空字幕不调用模型。
+
+默认按 3400 token 的输入预算在字幕边界分块，相邻块按时间重叠，默认以候选最长时长为下限（90 秒，频道规则可以收窄）。可以用 `--budget-tokens` 调整预算，用 `--overlap-seconds` 增加重叠。预算无法同时保留所需重叠和下一句时，会在发送候选请求前报错。默认使用 DeepSeek V4 tokenizer，首次下载后保存在 `cache/tokenizers/`。其他路由可通过 `--tokenizer` 指定本地 tokenizer JSON。每块的 `highlights.context/chunk-*.json` 记录字幕 ID 范围、各部分估算 token、校验轮数和 API 用量。超预算的请求直接报错，字幕不会被截断。
 
 每块提取最多 3 条候选。代码按句子时间验证 15–90 秒的片段，优先保留高分片段并去除时间重叠。同分优先选入选次数少的块，块的入选次数也相同时优先补离已选片段较远的位置。结果按时间写入 `highlights.json`，默认保留至多 5 条，可用 `--limit` 设为 3–5。每块向 `events.jsonl` 追加一条 `highlights.chunk_finished` 事件，附带已知美元费用和未知费用调用数。这个命令只生成候选记录，切片在后续步骤执行。
 

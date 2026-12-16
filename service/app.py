@@ -24,6 +24,7 @@ from starlette.requests import ClientDisconnect
 
 from pipeline.clips import create_clips
 from pipeline.highlights import propose_highlights
+from skills.loader import scan_skills
 from pipeline.transcript import transcribe_run
 from pipeline.video import generate_video
 from runtime.gateway import ModelGateway
@@ -112,6 +113,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        scan_skills()
         codes = invite_codes
         if codes is None:
             codes = tuple(code.strip() for code in os.environ.get("CLIP_INVITE_CODES", "").split(",") if code.strip())
