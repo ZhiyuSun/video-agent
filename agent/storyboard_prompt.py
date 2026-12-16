@@ -31,7 +31,7 @@ class RenderedStoryboardPrompt:
 
 
 def render_storyboard_prompt(
-    topic: str, target_seconds: int, *, version: Literal["v1", "v2"] = "v2",
+    topic: str, target_seconds: int, *, version: Literal["v1", "v2", "v3"] = "v3",
 ) -> RenderedStoryboardPrompt:
     """用版本化模板生成系统消息、用户消息及其 SHA-256 指纹。"""
     if not schemas.is_valid_target_seconds(target_seconds):
@@ -41,6 +41,11 @@ def render_storyboard_prompt(
     _, denominator = schemas.MAX_NARRATION_RATE.as_integer_ratio()
     block_seconds = max(1, _LOOKUP_SECONDS // denominator) * denominator
     template = _ENVIRONMENT.get_template(f"{version}.j2")
+    schema = schemas.Storyboard.model_json_schema()
+    if version in ("v1", "v2"):
+        del schema["properties"]["cast"]
+        del schema["$defs"]["Shot"]["properties"]["characters"]
+        del schema["$defs"]["Character"]
     rendered = template.make_module({
         "topic": topic,
         "max_diagram_shots": schemas.MAX_DIAGRAM_SHOTS,
@@ -52,7 +57,7 @@ def render_storyboard_prompt(
             seconds: schemas.max_narration_chars(seconds)
             for seconds in range(1, min(target_seconds, block_seconds) + 1)
         },
-        "schema_json": json.dumps(schemas.Storyboard.model_json_schema(), ensure_ascii=False),
+        "schema_json": json.dumps(schema, ensure_ascii=False),
     })
     system: Message = {"role": "system", "content": rendered.system().strip()}
     user: Message = {"role": "user", "content": rendered.user().strip()}

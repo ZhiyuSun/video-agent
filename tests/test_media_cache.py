@@ -102,6 +102,31 @@ class MediaCacheTests(TestCase):
             self.ctx.voice_client.synthesize.assert_called_with("骑车。", voice_id="different-voice")
         self.assertEqual(self.ctx.voice_client.synthesize.call_count, 2)
 
+    def test_scene_uses_only_its_cast_and_appearance_changes_cache_key(self):
+        data = self.ctx.storyboard.model_dump()
+        data["cast"] = [
+            {"name": "孔子", "appearance": "花白长须，深蓝长袍。"},
+            {"name": "店员", "appearance": "浅灰围裙。"},
+        ]
+        data["shots"][0]["characters"] = ["孔子"]
+        ctx = replace(self.ctx, storyboard=Storyboard.model_validate(data, context={"target_seconds": 4}))
+
+        self.assertFalse(self.image("孔子在教室里讲课", ctx=ctx)["cached"])
+        prompt = ctx.image_client.generate.call_args.args[0]
+        self.assertIn(f"全片画风：{ctx.storyboard.style}", prompt)
+        self.assertIn("孔子：花白长须，深蓝长袍。", prompt)
+        self.assertIn("本镜画面：孔子在教室里讲课", prompt)
+        self.assertIn("印章、水印、标志或边框", prompt)
+        self.assertNotIn("浅灰围裙", prompt)
+        self.assertTrue(self.image("孔子在教室里讲课", ctx=ctx)["cached"])
+
+        self.image("空教室", shot=2, ctx=ctx)
+        self.assertNotIn("花白长须", ctx.image_client.generate.call_args.args[0])
+        data["cast"][0]["appearance"] = "花白长须，赭色长袍。"
+        updated = replace(ctx, storyboard=Storyboard.model_validate(data, context={"target_seconds": 4}))
+        self.assertFalse(self.image("孔子在教室里讲课", ctx=updated)["cached"])
+        self.assertIn("赭色长袍", ctx.image_client.generate.call_args.args[0])
+
     def test_corrupt_or_incomplete_entry_is_regenerated(self):
         self.image()
         folder = self.root / "cache" / "image"

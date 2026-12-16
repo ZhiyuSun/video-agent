@@ -33,7 +33,7 @@ _SYSTEM_PROMPT = (
     '每根箭头只表达一种运动。倾斜、原地旋转和改变行进方向是不同动作，需通过部件姿态区分。'
     '示意图中的相对大小、数量和方向必须与旁白一致。'
     '用简洁的大图聚焦关键机制，省略不相关的动作。'
-    '用全片画风提供的色板、线条和背景，保持关系准确清楚。'
+    '沿用全片的底色、色板和线条质感，保持部件和箭头清晰。若有出镜角色设定，保留可辨认的外观轮廓。'
     '不加任何文字、字母或数字，用颜色、形状和箭头区分。只做绘图，代码不应联网、启动子进程或访问工作目录以外的文件。'
 )
 
@@ -65,6 +65,13 @@ def generate_shot_diagram(
         "visual": redact_run(redact_model(current.visual)),
         "style": redact_run(redact_model(ctx.storyboard.style)),
     }
+    characters = ctx.storyboard.characters_for(current)
+    if characters:
+        material["characters"] = [
+            {"name": redact_run(redact_model(character.name)),
+             "appearance": redact_run(redact_model(character.appearance))}
+            for character in characters
+        ]
     messages: list[Message] = [
         {"role": "system", "content": _SYSTEM_PROMPT},
         {"role": "user", "content": json.dumps({"shot_material": material}, ensure_ascii=False)},

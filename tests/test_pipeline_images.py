@@ -90,6 +90,8 @@ class PipelineImagesTests(TestCase):
         path = self.run_dir / "storyboard.json"
         data = json.loads(path.read_text())
         data["shots"][0]["source"] = "diagram"
+        data["cast"] = [{"name": "骑手", "appearance": "蓝灰色上衣和白色头盔。"}]
+        data["shots"][0]["characters"] = ["骑手"]
         path.write_text(json.dumps(data))
         sandbox_output = BytesIO()
         with Image.new("RGB", (1280, 720)) as image:
@@ -103,6 +105,11 @@ class PipelineImagesTests(TestCase):
             gateway.return_value.redact.side_effect = str
             self.assertEqual(main([str(self.run_dir), "--thinking", "disabled"]), 0)
         gateway.assert_called_once_with("storyboard", thinking="disabled")
+        messages = gateway.return_value.call_args.args[0]
+        material = json.loads(messages[1]["content"])["shot_material"]
+        self.assertEqual(material["style"], STYLE)
+        self.assertEqual(material["characters"], data["cast"])
+        self.assertIn("底色、色板和线条质感", messages[0]["content"])
         image_provider.assert_not_called()
         execute.assert_called_once()
         manifest = json.loads((self.run_dir / "images.json").read_text())

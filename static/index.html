@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>视频切片</title>
+  <title>视频切片与主题成片</title>
   <style>
     :root { font-family: "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif; color: #edf0fb; background: #121421; }
     * { box-sizing: border-box; }
@@ -14,7 +14,8 @@
     p { color: #b4bbd2; line-height: 1.6; }
     .panel { border: 1px solid #383d56; background: #1c2032; border-radius: 18px; padding: clamp(18px, 4vw, 30px); margin-top: 26px; }
     label { display: block; font-weight: 600; }
-    input[type=file], input[type=password] { width: 100%; margin: 9px 0 20px; border-radius: 9px; padding: 12px; color: inherit; background: #15192a; border: 1px solid #4b5272; font: inherit; }
+    input[type=file], input[type=password], input[type=number], textarea, select { width: 100%; margin: 9px 0 20px; border-radius: 9px; padding: 12px; color: inherit; background: #15192a; border: 1px solid #4b5272; font: inherit; }
+    textarea { min-height: 84px; resize: vertical; }
     input[type=file]::file-selector-button { margin-right: 12px; border: 0; border-radius: 5px; padding: 6px 10px; color: #eaeaff; background: #353950; font: inherit; cursor: pointer; }
     .confirmation { display: flex; align-items: center; gap: 8px; font-weight: 400; color: #c1c6da; }
     input[type=checkbox] { accent-color: #a7a0ff; }
@@ -25,6 +26,8 @@
     #message { margin: 13px 0 0; min-height: 0; color: #ffc1bc; }
     #message:empty { display: none; }
     #stage { margin: 0 0 12px; color: #edf0fb; }
+    #connection { margin: 8px 0 0; }
+    #history { display: flex; flex-wrap: wrap; gap: 8px 28px; padding-left: 22px; color: #c1c6da; }
     progress { width: 100%; height: 9px; accent-color: #a7a0ff; }
     #clips { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 16px; }
     article { padding: 14px; border: 1px solid #383d56; border-radius: 10px; background: #15192a; }
@@ -37,16 +40,28 @@
 <body>
 <main>
   <header>
-    <h1>视频切片</h1>
-    <p>上传最长 30 分钟的视频，自动转写、挑选高光并生成带字幕的短片。</p>
+    <h1>视频切片与主题成片</h1>
   </header>
   <form id="upload" class="panel">
-    <label for="file">视频文件</label>
-    <input id="file" type="file" accept="video/*,.mkv,.avi,.ts,.flv" aria-describedby="limits" required>
-    <p id="limits" style="margin-top:-12px">最长 30 分钟，最大 1 GB，需包含音轨。</p>
+    <label for="mode">任务类型</label>
+    <select id="mode">
+      <option value="clip">视频切片</option>
+      <option value="video">主题成片</option>
+    </select>
+    <div id="clip-fields">
+      <label for="file">视频文件</label>
+      <input id="file" type="file" accept="video/*,.mkv,.avi,.ts,.flv" aria-describedby="limits" required>
+      <p id="limits" style="margin-top:-12px">最长 30 分钟，最大 1 GB，需包含音轨。</p>
+      <label class="confirmation"><input id="own" type="checkbox"> 我确认这是本人内容</label>
+    </div>
+    <div id="video-fields" hidden>
+      <label for="topic">视频主题</label>
+      <textarea id="topic" maxlength="200" disabled></textarea>
+      <label for="seconds">目标时长（秒）</label>
+      <input id="seconds" type="number" min="15" max="60" step="1" value="50" disabled>
+    </div>
     <label for="invite">邀请码</label>
     <input id="invite" type="password" autocomplete="off" required>
-    <label class="confirmation"><input id="own" type="checkbox"> 我确认这是本人内容</label>
     <button id="submit">开始切片</button>
     <p id="message" role="alert"></p>
   </form>
@@ -54,9 +69,12 @@
     <h2>处理进度</h2>
     <p id="stage" role="status"></p>
     <progress id="bar" max="4" value="0" aria-label="处理阶段"></progress>
+    <ol id="history" aria-label="已收到的阶段"></ol>
+    <p id="connection" role="status"></p>
+    <button id="cancel" type="button" hidden>取消任务</button>
   </section>
   <section id="results" class="panel" hidden>
-    <h2>短片</h2>
+    <h2 id="result-title">短片</h2>
     <div id="clips"></div>
   </section>
 </main>
@@ -65,19 +83,43 @@
   const fileInput = document.querySelector('#file');
   const invite = document.querySelector('#invite');
   const own = document.querySelector('#own');
+  const mode = document.querySelector('#mode');
+  const topic = document.querySelector('#topic');
+  const seconds = document.querySelector('#seconds');
   const button = document.querySelector('#submit');
   const message = document.querySelector('#message');
   const progress = document.querySelector('#progress');
   const stage = document.querySelector('#stage');
   const bar = document.querySelector('#bar');
+  const historyList = document.querySelector('#history');
+  const connection = document.querySelector('#connection');
+  const cancel = document.querySelector('#cancel');
   const results = document.querySelector('#results');
+  const resultTitle = document.querySelector('#result-title');
   const clips = document.querySelector('#clips');
+  const terminal = new Set(['done', 'failed', 'cancelled']);
+  let source;
+  let activeRun;
   const phases = {
     queued: ['排队中', 0], transcribing: ['正在转写', 1], highlighting: ['正在寻找高光', 2],
-    clipping: ['正在审片和渲染', 3], done: ['已完成', 4], failed: ['处理失败', 0],
+    clipping: ['正在审片和渲染', 3], storyboarding: ['正在生成分镜', 1], images: ['正在出图', 2],
+    voice: ['正在配音', 3], rendering: ['正在合成', 4],
+    done: ['已完成'], failed: ['处理失败'], cancelled: ['已取消'],
   };
 
-  function showClips(runId, items) {
+  function chooseMode() {
+    const isVideo = mode.value === 'video';
+    document.querySelector('#clip-fields').hidden = isVideo;
+    document.querySelector('#video-fields').hidden = !isVideo;
+    fileInput.disabled = isVideo;
+    topic.disabled = seconds.disabled = !isVideo;
+    topic.required = seconds.required = isVideo;
+    button.textContent = isVideo ? '生成视频' : '开始切片';
+  }
+  mode.addEventListener('change', chooseMode);
+
+  function showClips(runId, items, isVideo) {
+    resultTitle.textContent = isVideo ? '主题成片' : '短片';
     results.hidden = false;
     clips.replaceChildren();
     if (!items.length) {
@@ -85,7 +127,7 @@
       return;
     }
     for (const item of items) {
-      const url = '/runs/' + encodeURIComponent(runId) + '/clips/' + encodeURIComponent(item.name);
+      const url = pathFor(runId) + (isVideo ? '/video' : '/clips/' + encodeURIComponent(item.name));
       const card = document.createElement('article');
       const title = document.createElement('h3');
       title.textContent = item.title;
@@ -103,76 +145,134 @@
     }
   }
 
-  async function poll(runId) {
+  function pathFor(runId) {
+    return '/runs/' + encodeURIComponent(runId);
+  }
+
+  async function showResult(runId, kind) {
     try {
-      const response = await fetch('/runs/' + encodeURIComponent(runId), {cache: 'no-store'});
-      if (response.status === 404) {
-        stage.textContent = '找不到该任务';
-        button.disabled = false;
-        return;
-      }
+      const response = await fetch(pathFor(runId), {cache: 'no-store'});
       if (!response.ok) throw new Error();
       const data = await response.json();
-      const [label, value] = phases[data.stage];
-      stage.textContent = data.error ? label + ' · ' + data.error : label;
-      bar.value = value;
-      if (data.stage === 'done' || data.stage === 'failed') {
-        button.disabled = false;
-        if (data.stage === 'done') showClips(runId, data.clips);
-        return;
-      }
+      if (activeRun !== runId) return;
+      const isVideo = kind === 'video';
+      showClips(runId, isVideo ? [{name: 'final.mp4', title: '成片'}] : data.clips, isVideo);
     } catch {
-      stage.textContent = '暂时无法读取进度，正在重试';
+      if (activeRun === runId) connection.textContent = '暂时无法读取成片，刷新页面可重新读取。';
     }
-    window.setTimeout(() => poll(runId), 3000);
   }
 
   function follow(runId) {
+    source?.close();
+    activeRun = runId;
     button.disabled = true;
+    results.hidden = true;
     progress.hidden = false;
-    stage.textContent = '排队中';
+    stage.textContent = '正在连接任务…';
+    connection.textContent = '';
+    cancel.hidden = true;
+    cancel.disabled = false;
+    historyList.replaceChildren();
     bar.value = 0;
-    poll(runId);
+    const stream = new EventSource(pathFor(runId) + '/events');
+    source = stream;
+    let lastSeen = -1;
+    stream.onopen = () => { if (source === stream) connection.textContent = ''; };
+    stream.onerror = () => {
+      if (source !== stream) return;
+      if (stream.readyState === EventSource.CLOSED) {
+        connection.textContent = '任务进度不可用。';
+        button.disabled = false;
+      } else {
+        connection.textContent = '连接中断，正在重连…';
+      }
+    };
+    stream.onmessage = (event) => {
+      if (source !== stream) return;
+      const data = JSON.parse(event.data);
+      if (data.seq <= lastSeen) return;
+      lastSeen = data.seq;
+      const [label, value] = phases[data.stage];
+      bar.max = data.kind === 'video' ? 5 : 4;
+      if (value !== undefined) bar.value = value;
+      if (data.stage === 'done') bar.value = bar.max;
+      const step = document.createElement('li');
+      step.textContent = label;
+      historyList.append(step);
+      stage.textContent = data.error ? label + ' · ' + data.error : label;
+      cancel.hidden = terminal.has(data.stage);
+      if (cancel.hidden) {
+        stream.close();
+        connection.textContent = '';
+        button.disabled = false;
+        if (data.stage === 'done') showResult(runId, data.kind);
+      }
+    };
   }
+
+  cancel.addEventListener('click', async () => {
+    const runId = activeRun;
+    const code = invite.value.trim();
+    message.textContent = '';
+    if (!code) {
+      message.textContent = '请输入提交任务时使用的邀请码。';
+      invite.focus();
+      return;
+    }
+    cancel.disabled = true;
+    try {
+      const response = await fetch(pathFor(runId) + '/cancel', {
+        method: 'POST', headers: {'X-Invite-Code': code},
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || '取消失败');
+      if (activeRun === runId && !cancel.hidden && data.cancel_requested) {
+        connection.textContent = '已请求取消，等待当前阶段结束…';
+      }
+    } catch (error) {
+      message.textContent = error.message || '取消失败';
+      cancel.disabled = false;
+    }
+  });
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
+    const isVideo = mode.value === 'video';
     const file = fileInput.files[0];
     message.textContent = '';
-    if (!file) return;
-    if (file.size > 1_000_000_000) {
+    if (!isVideo && !file) return;
+    if (!isVideo && file.size > 1_000_000_000) {
       message.textContent = '视频不能超过 1 GB';
       return;
     }
     button.disabled = true;
-    button.textContent = '正在上传…';
+    button.textContent = isVideo ? '正在提交…' : '正在上传…';
     try {
-      const response = await fetch('/runs', {
+      const response = await fetch(isVideo ? '/videos' : '/runs', {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/octet-stream',
+          'Content-Type': isVideo ? 'application/json' : 'application/octet-stream',
           'X-Invite-Code': invite.value.trim(),
           'X-Own-Content': String(own.checked),
         },
-        body: file,
+        body: isVideo ? JSON.stringify({topic: topic.value.trim(), seconds: seconds.valueAsNumber}) : file,
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail || '提交失败');
-      invite.value = '';
       const url = new URL(window.location);
       url.searchParams.set('run', data.run_id);
       history.replaceState({}, '', url);
-      results.hidden = true;
       follow(data.run_id);
     } catch (error) {
-      message.textContent = error.message || '上传失败';
+      message.textContent = error.message || '提交失败';
       button.disabled = false;
     } finally {
-      button.textContent = '开始切片';
+      chooseMode();
     }
   });
 
   const previousRun = new URL(window.location).searchParams.get('run');
+  chooseMode();
   if (previousRun) follow(previousRun);
 </script>
 </body>

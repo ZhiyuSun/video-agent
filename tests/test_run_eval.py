@@ -64,7 +64,7 @@ class RunEvalTest(unittest.TestCase):
         self.assertEqual(report["repeat"], 2)
         self.assertEqual(report["thinking"], "disabled")
         self.assertEqual(report["model"], CONFIG["LLM_MODEL"])
-        self.assertEqual(report["prompt_version"], "v2")
+        self.assertEqual(report["prompt_version"], "v3")
         self.assertEqual(len(requests), 15)
         self.assertEqual(waits, [1.0, 2.0, 1.0, 2.0])
         fields = ("scored", "passed", "failed", "first_round_passed", "average_repair_rounds", "execution_failures")
@@ -244,7 +244,7 @@ class RunEvalTest(unittest.TestCase):
         self.assertFalse(report["completed"])
         self.assertEqual(report["abort_code"], "config_missing")
         self.assertEqual(report["model"], CONFIG["LLM_MODEL"])
-        self.assertEqual(report["prompt_version"], "v2")
+        self.assertEqual(report["prompt_version"], "v3")
         trial, = report["trials"]
         self.assertEqual(trial["outcome"], "execution_failed")
         self.assertEqual(trial["round_error_codes"], [["config_missing"]])

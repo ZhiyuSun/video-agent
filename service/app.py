@@ -1,40 +1,82 @@
-"""本地切片服务。HTTP 请求只做准入，单独的 worker 串行处理已接收的任务。"""
+"""切片和主题成片共用一个串行 worker。"""
 
 import fcntl
 import json
-import logging
 import os
 import re
-from collections.abc import Callable
+from asyncio import sleep
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from functools import partial
+from hmac import compare_digest
 from pathlib import Path
-from queue import Queue
 from tempfile import TemporaryDirectory
-from threading import Event, Thread
+from threading import Thread
+from typing import Annotated
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
+from fastapi.sse import EventSourceResponse, ServerSentEvent
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
 from pipeline.clips import create_clips
 from pipeline.highlights import propose_highlights
 from pipeline.transcript import transcribe_run
+from pipeline.video import generate_video
 from runtime.gateway import ModelGateway
-from runtime.redaction import run_redactor
+from runtime.storyboard_run import run_storyboard
 from runtime.token_count import TOKENIZER_NAME, load_token_counter
 from toolkit.artifacts import write_run_record
 from tools.ffmpeg import FFmpeg
 
 from .admission import UPLOAD_FORMATS, Admission, probe_upload, save_upload
+from .jobs import (
+    RUN_ID, TERMINAL, JobFailed, JobWorker, Report, read_progress, read_status, read_submission, recover_interrupted,
+    set_status,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-RUN_ID = re.compile(r"web-[0-9a-f]{32}")
 CLIP_NAME = re.compile(r"clip_\d{2}\.mp4")
-ACTIVE = {"queued", "transcribing", "highlighting", "clipping"}
-logger = logging.getLogger(__name__)
-Report = Callable[[str], None]
+MAX_TOPIC_BYTES = 8192
+
+
+class VideoRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    topic: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    seconds: int = Field(ge=15, le=60)
+
+
+async def read_video_request(request: Request) -> VideoRequest:
+    if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
+        raise HTTPException(415, "请提交 JSON")
+    body = bytearray()
+    try:
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > MAX_TOPIC_BYTES:
+                raise HTTPException(413, "主题请求过大")
+            body.extend(chunk)
+    except ClientDisconnect:
+        raise HTTPException(400, "提交已中断") from None
+    try:
+        return VideoRequest.model_validate_json(body)
+    except ValidationError:
+        raise HTTPException(422, "主题需为 1–200 字，时长需为 15–60 的整数秒") from None
+
+
+def process_video(run_dir: Path, report: Report, *, topic: str, seconds: int) -> list[dict]:
+    report("storyboarding")
+    result = run_storyboard(topic, seconds, thinking="enabled", run_dir=run_dir)
+    if result.status != "success":
+        raise JobFailed(f"分镜生成失败（{result.status}）")
+    if result.storyboard is None or len(result.storyboard.shots) > 8:
+        raise JobFailed("主题成片最多支持 8 镜，请缩小主题范围后重试。")
+    generate_video(
+        run_dir, report=report, thinking="disabled", sync_voice=os.environ.get("VIDEO_AGENT_SYNC_VOICE") == "1",
+    )
+    return []
 
 
 def process_clip(run_dir: Path, report: Report) -> list[dict]:
@@ -61,46 +103,10 @@ def process_clip(run_dir: Path, report: Report) -> list[dict]:
     ]
 
 
-def set_status(run_dir: Path, stage: str, *, error: str | None = None, clips: list[dict] | None = None) -> None:
-    write_run_record(run_dir / "status.json", {
-        "run_id": run_dir.name, "stage": stage, "error": error, "clips": [] if clips is None else clips,
-    })
-
-
-def recover_interrupted(root: Path) -> None:
-    for run_dir in root.iterdir():
-        if not RUN_ID.fullmatch(run_dir.name) or not run_dir.is_dir() or run_dir.is_symlink():
-            continue
-        try:
-            status = json.loads((run_dir / "status.json").read_bytes())
-        except FileNotFoundError:
-            continue
-        if status["stage"] in ACTIVE:
-            set_status(run_dir, "failed", error="服务重启，任务已中断。请重新上传。")
-
-
-def work(queue: Queue[Path | None], stop: Event, process: Callable[[Path, Report], list[dict]]) -> None:
-    while not stop.is_set():
-        run_dir = queue.get()
-        if run_dir is None or stop.is_set():
-            return
-        stage = "queued"
-
-        def report(next_stage: str) -> None:
-            nonlocal stage
-            stage = next_stage
-            set_status(run_dir, stage)
-
-        try:
-            set_status(run_dir, "done", clips=process(run_dir, report))
-        except Exception as exc:
-            logger.error("%s %s: %s", run_dir.name, stage, run_redactor()(str(exc)))
-            set_status(run_dir, "failed", error=f"{stage} 阶段处理失败（{type(exc).__name__}）")
-
-
 def create_app(
     *, runs_root: Path = PROJECT_ROOT / "runs", invite_codes: tuple[str, ...] | None = None,
     process: Callable[[Path, Report], list[dict]] = process_clip,
+    video_process: Callable[..., list[dict]] = process_video,
 ) -> FastAPI:
     root = runs_root.resolve()
 
@@ -119,16 +125,13 @@ def create_app(
                 raise RuntimeError("同一 runs 目录只允许启动一个切片服务进程") from None
             recover_interrupted(root)
             app.state.admission = Admission(root / ".clip-service-quota.sqlite3", codes)
-            queue: Queue[Path | None] = Queue()
-            stop = Event()
-            app.state.queue = queue
-            thread = Thread(target=work, args=(queue, stop, process), name="clip-worker")
+            worker = app.state.worker = JobWorker()
+            thread = Thread(target=worker.work, name="video-worker")
             thread.start()
             try:
                 yield
             finally:
-                stop.set()
-                queue.put(None)
+                worker.stop()
                 await run_in_threadpool(thread.join)
 
     app = FastAPI(lifespan=lifespan)
@@ -138,9 +141,21 @@ def create_app(
             raise HTTPException(404, "任务不存在")
         run_dir = root / run_id
         try:
-            return run_dir, json.loads((run_dir / "status.json").read_bytes())
+            if run_dir.is_symlink():
+                raise FileNotFoundError
+            return run_dir, read_status(run_dir)
         except FileNotFoundError:
             raise HTTPException(404, "任务不存在") from None
+
+    def new_run(invite: str, kind: str, upload: Path | None = None) -> Path:
+        run_dir = root / f"web-{uuid4().hex}"
+        with app.state.admission.reserve(invite):
+            run_dir.mkdir()
+            if upload is not None:
+                upload.replace(run_dir / "source.video")
+            write_run_record(run_dir / "submission.json", {"kind": kind, "owner": invite})
+            set_status(run_dir, "queued")
+        return run_dir
 
     @app.get("/", include_in_schema=False)
     async def page():
@@ -149,7 +164,7 @@ def create_app(
     @app.post("/runs", status_code=202)
     async def submit(request: Request):
         admission = app.state.admission
-        invite = admission.authorize(request)
+        invite = admission.authorize_upload(request)
         admission.check_available(invite)
         with TemporaryDirectory(prefix=".clip-upload-", dir=root) as temp:
             upload = Path(temp) / "source.video"
@@ -158,17 +173,66 @@ def create_app(
             except ClientDisconnect:
                 raise HTTPException(400, "上传已中断") from None
             await run_in_threadpool(probe_upload, upload)
-            with admission.reserve(invite):
-                run_dir = root / f"web-{uuid4().hex}"
-                run_dir.mkdir()
-                upload.replace(run_dir / upload.name)
-                set_status(run_dir, "queued")
-            app.state.queue.put(run_dir)
+            run_dir = new_run(invite, "clip", upload)
+            app.state.worker.queue.put((run_dir, process))
+        return {"run_id": run_dir.name}
+
+    @app.post("/videos", status_code=202)
+    async def submit_video(request: Request):
+        admission = app.state.admission
+        invite = admission.authorize(request)
+        admission.check_available(invite)
+        video = await read_video_request(request)
+        if not os.environ.get("MINIMAX_API_KEY", "").strip():
+            raise HTTPException(503, "服务器尚未配置 MiniMax，无法生成主题视频。")
+        run_dir = new_run(invite, "video")
+        app.state.worker.queue.put((run_dir, partial(video_process, topic=video.topic, seconds=video.seconds)))
         return {"run_id": run_dir.name}
 
     @app.get("/runs/{run_id}")
     async def get_run(run_id: str):
         return lookup(run_id)[1]
+
+    def progress_cursor(run_id: str, request: Request) -> tuple[Path, int]:
+        run_dir, _ = lookup(run_id)
+        raw = request.headers.get("last-event-id")
+        if raw is None:
+            return run_dir, -1
+        if not re.fullmatch(r"[0-9]{1,18}", raw):
+            raise HTTPException(400, "Last-Event-ID 必须是非负整数")
+        return run_dir, int(raw)
+
+    @app.get("/runs/{run_id}/events", response_class=EventSourceResponse)
+    async def events(cursor: Annotated[tuple[Path, int], Depends(progress_cursor)]) -> AsyncIterator[ServerSentEvent]:
+        run_dir, last_seq = cursor
+        while True:
+            records = await run_in_threadpool(read_progress, run_dir)
+            for record in records:
+                if record["seq"] > last_seq:
+                    yield ServerSentEvent(id=str(record["seq"]), data=record)
+                    last_seq = record["seq"]
+                if record["stage"] in TERMINAL:
+                    return
+            await sleep(0.5)
+
+    @app.post("/runs/{run_id}/cancel", status_code=202)
+    async def cancel(run_id: str, request: Request):
+        invite = app.state.admission.authorize(request)
+        run_dir, _ = lookup(run_id)
+        if not compare_digest(invite, read_submission(run_dir).get("owner", "")):
+            raise HTTPException(403, "只有提交任务的邀请码可以取消")
+        return app.state.worker.cancel(run_dir)
+
+    @app.get("/runs/{run_id}/video")
+    async def get_video(run_id: str):
+        run_dir, status = lookup(run_id)
+        path = run_dir / "final.mp4"
+        if (
+            status["stage"] != "done" or read_submission(run_dir).get("kind") != "video"
+            or path.is_symlink() or not path.is_file()
+        ):
+            raise HTTPException(404, "成片不存在")
+        return FileResponse(path, media_type="video/mp4", filename=path.name, content_disposition_type="inline")
 
     @app.get("/runs/{run_id}/clips/{name}")
     async def get_clip(run_id: str, name: str):

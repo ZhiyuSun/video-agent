@@ -2,6 +2,7 @@
 
 import json
 import unittest
+from copy import deepcopy
 from unittest.mock import Mock
 
 from agent import (
@@ -52,6 +53,17 @@ class StoryboardGenerationTest(unittest.TestCase):
             ],
         )
         self.assertIn("json_invalid", second[-1]["content"])
+
+    def test_undefined_character_reference_is_returned_for_repair(self):
+        invalid = deepcopy(BICYCLE)
+        invalid["shots"][0]["characters"] = ["骑手"]
+        repaired = dict(invalid, cast=[{"name": "骑手", "appearance": "短发，蓝灰色外套。"}])
+        call_model = Mock(side_effect=[json.dumps(invalid), json.dumps(repaired)])
+        result = generate_storyboard(TOPIC, TARGET_SECONDS, call_model)
+        repair = call_model.call_args.args[0][-1]["content"]
+        self.assertIn("shots.0.characters.0", repair)
+        self.assertIn("unknown_character", repair)
+        self.assertEqual(result.characters_for(result.shots[0]), result.cast)
 
     def test_exhausts_repairs_and_keeps_each_attempt(self):
         outputs = [INVALID_RAW, "{}", '{"title": ""}']
