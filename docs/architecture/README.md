@@ -10,3 +10,4 @@
 | 第 4 周 | [week4.md](week4.md) | 质量冲刺：规划层产出全局画风与每镜画法，执行层按类型路由出图或示意图；逐句字幕、转场、运镜、BGM 与响度标准化；与 Claude Code 视频 skill 的对照复盘 |
 | 第 5 周 | [week5.md](week5.md) | 长视频切片 Agent：ASR 坐标系与断点续跑、按 token 预算分块提候选、先审后切、BM25 + 向量 + RRF 定向切片、需审批的频道长期记忆 |
 | 第 6 周 | [week6.md](week6.md) | 切片上线试用：IoU 评测发现审片放行寒暄、检查清单与硬软门槛、FastAPI 服务（准入 + 单 worker + 轮询页面）、本地 Trace 定位分块重叠并修复 |
+| 第 7 周 | [week7.md](week7.md) | 两个场景一键部署：Docker Compose 与状态外置、同一网页两类任务共用串行 worker、先落盘再 SSE 推送与断线补发、阶段边界协作取消、按需加载的高光 Skill |
