@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>结构示意图</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; overflow: hidden; background: var(--paper); color: var(--ink); font-family: var(--font); }
+  main { position: absolute; inset: var(--safe-top) var(--safe-side) var(--safe-bottom); }
+  h1 { margin: 0; text-align: center; font-size: 52px; line-height: 1.25; opacity: 0; }
+  svg { display: block; width: 100%; height: 430px; }
+  .guide { fill: none; stroke: var(--guide); stroke-width: 3; stroke-dasharray: 7 9; }
+  .ring { fill: var(--fill); stroke: var(--line); stroke-width: 5; stroke-linejoin: round; }
+  .dot { fill: var(--accent); stroke: var(--paper); stroke-width: 3; }
+  .arrow { fill: none; stroke: var(--muted); stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; }
+  .label { fill: var(--ink); text-anchor: middle; font-size: 27px; }
+</style>
+<main>
+  <h1 id="heading"></h1>
+  <svg viewBox="0 0 1088 430" aria-label="六个圆点从紧密排列移动到更宽的六角形">
+    <polygon class="guide" points="242,122 300,156 300,224 242,258 184,224 184,156"/>
+    <polygon class="guide" points="846,76 945,133 945,247 846,304 747,247 747,133"/>
+    <path class="arrow" d="M486 190H600m-16-16 16 16-16 16"/>
+    <polygon class="ring" id="ring"/>
+    <g class="dot" id="dots"></g>
+    <text class="label" x="242" y="366">排列较紧</text>
+    <text class="label" x="846" y="366">排列较疏</text>
+  </svg>
+</main>
+<script>
+  const theme = Object.freeze({
+    colors: {
+      paper: "#eaf5f7", ink: "#183740", guide: "#86afb5", fill: "#c4e8eb",
+      line: "#34808b", accent: "#146777", muted: "#587d85",
+    },
+    font: '"PingFang SC", "Noto Sans CJK SC", "Hiragino Sans GB", sans-serif',
+    safeArea: { top: 64, side: 96, bottom: 120 },
+  });
+  const styles = document.documentElement.style;
+  for (const [name, value] of Object.entries(theme.colors)) styles.setProperty("--" + name, value);
+  for (const [edge, value] of Object.entries(theme.safeArea)) styles.setProperty("--safe-" + edge, value + "px");
+  styles.setProperty("--font", theme.font);
+
+  const clamp = value => Math.min(1, Math.max(0, value));
+  const ease = value => value * value * (3 - 2 * value);
+
+  // 只从 t 推导画面状态，可以任意顺序求帧。
+  function render(t) {
+    const progress = ease(clamp((t - 1.5) / 5.5));
+    const center = 242 + 604 * progress;
+    const radius = 68 + 46 * progress;
+    return {
+      titleOpacity: ease(clamp(t / 1.2)),
+      points: Array.from({ length: 6 }, (_, i) => {
+        const angle = i * Math.PI / 3 - Math.PI / 2;
+        return [center + radius * Math.cos(angle), 190 + radius * Math.sin(angle)];
+      }),
+    };
+  }
+
+  const heading = document.getElementById("heading");
+  const ring = document.getElementById("ring");
+  const dots = document.getElementById("dots");
+  for (let i = 0; i < 6; i++) {
+    const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    dot.setAttribute("r", "13");
+    dots.appendChild(dot);
+  }
+
+  function paint(t) {
+    const frame = render(t);
+    heading.style.opacity = String(frame.titleOpacity);
+    ring.setAttribute("points", frame.points.map(point => point.join(",")).join(" "));
+    frame.points.forEach(([x, y], i) => {
+      dots.children[i].setAttribute("cx", x);
+      dots.children[i].setAttribute("cy", y);
+    });
+  }
+</script>

@@ -15,7 +15,7 @@ RENDER_TIMEOUT_SECONDS = 300.0
 RenderStage = Literal["shot_probe", "shot_render", "concat", "audio_master", "verify"]
 
 
-def _sentence_cues(raw: object) -> tuple[SubtitleCue, ...]:
+def voice_sentence_cues(raw: object) -> tuple[SubtitleCue, ...]:
     if not isinstance(raw, list):
         return ()
     cues = []
@@ -72,7 +72,7 @@ def render_run(storyboard: Storyboard, *, renderer: FFmpeg, total_timeout: float
                 audio_duration=info.duration,
                 shot=shot.shot,
                 diagram=shot.source == "diagram" or shot.shot in diagram_shots,
-                sentence_cues=_sentence_cues(voice.get("subtitles")),
+                sentence_cues=voice_sentence_cues(voice.get("subtitles")),
                 output_path=segment_dir / f"{name}.mp4",
                 deadline=deadline,
             )
