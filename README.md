@@ -304,6 +304,16 @@ python -m pipeline.video runs/<run_id>
 命令依次准备图片、配音、合成，任一步失败即以非零状态退出。已有图片和音频时，可用
 `python -m pipeline.render runs/<run_id>` 只做本地合成。
 
+需要试验 HTML 运镜时，可用已有配音渲染 10 秒示意动画。先安装本地渲染依赖，再选择一镜配音（不超过 10 秒）：
+
+```bash
+python -m pip install -r requirements-render.txt
+python -m playwright install --only-shell chromium
+python -m render.preview runs/<run_id> --shot 4 --title "水结冰，密度为何下降？"
+```
+
+输出 `html-preview.mp4`。画面按 30 fps 从 `render/scene.html` 取样，字幕优先用已保存的句级时间戳，缺少时间戳时沿用按配音时长分配的逻辑。
+
 每镜时长取分镜秒数和本地 MP3 时长的较大值，再向上对齐到 25 fps 的整帧。
 普通镜头按镜号轮换推近、拉远、左移和右移。示意图保留边缘余量，只做轻微推近。
 每镜首尾加 0.3 秒淡入淡出。音频在实际配音范围内淡入淡出，短于画面的部分补静音。

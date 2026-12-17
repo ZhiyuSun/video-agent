@@ -399,16 +399,53 @@ class FFmpeg:
             audio_duration = duration
         elif not audio_duration.is_finite() or not 0 < audio_duration <= duration:
             raise FFmpegError("配音时长必须为正且不超过镜头时长")
+        motion, camera = _shot_camera(shot, diagram, frames)
+        return self._encode_subtitled_segment(
+            source_args=["-f", "image2", "-pattern_type", "none", "-i", str(image)],
+            scene_filter=camera, audio=audio, output=output, duration=render_duration,
+            audio_duration=audio_duration, subtitle=subtitle, sentence_cues=sentence_cues,
+            fps=FPS, motion=motion, deadline=deadline,
+        )
+
+    def render_frame_sequence(
+        self, *, directory: Path, frame_count: int, fps: int, audio_path: Path,
+        subtitle: str, output_path: Path, sentence_cues: tuple[SubtitleCue, ...] = (),
+    ) -> Segment:
+        """把从 frame-000000.png 开始的序列与已有配音、字幕合成。"""
+        output = self.path_in_run(output_path)
+        source = self.path_in_run(directory)
+        audio = self.path_in_run(audio_path)
+        if frame_count <= 0 or fps <= 0:
+            raise FFmpegError("帧数和帧率必须为正")
+        duration = Decimal(frame_count) / fps
+        info = self.probe(audio)
+        if not info.has_audio or info.duration > duration:
+            raise FFmpegError("配音必须包含音频流且不能长于画面")
+        return self._encode_subtitled_segment(
+            source_args=[
+                "-f", "image2", "-framerate", str(fps), "-start_number", "0",
+                "-start_number_range", "1", "-i", str(source / "frame-%06d.png"),
+            ],
+            scene_filter="[0:v]setsar=1[scene]", audio=audio, output=output, duration=duration,
+            audio_duration=info.duration, subtitle=subtitle, sentence_cues=sentence_cues,
+            fps=fps, motion="html", verify_tolerance=Decimal("0.05"),
+        )
+
+    def _encode_subtitled_segment(
+        self, *, source_args: list[str], scene_filter: str, audio: Path, output: Path,
+        duration: Decimal, audio_duration: Decimal, subtitle: str,
+        sentence_cues: tuple[SubtitleCue, ...], fps: int, motion: str,
+        deadline: float | None = None, verify_tolerance: Decimal | None = None,
+    ) -> Segment:
         font = ImageFont.truetype(str(self._subtitle_font()), _SUBTITLE_SIZE)
         subtitles, timing = _caption_cues(subtitle, audio_duration, font, sentence_cues)
-        motion, camera = _shot_camera(shot, diagram, frames)
-        filters = [camera]
+        filters = [scene_filter]
         previous = "scene"
         with TemporaryDirectory(prefix=".shot-", dir=self.run_dir) as scratch:
             candidate = Path(scratch) / "shot.mp4"
             argv = [
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-                "-protocol_whitelist", "file", "-f", "image2", "-pattern_type", "none", "-i", str(image),
+                "-protocol_whitelist", "file", *source_args,
                 "-protocol_whitelist", "file", "-f", "mp3", "-i", str(audio),
             ]
             for number, cue in enumerate(subtitles):
@@ -421,17 +458,21 @@ class FFmpeg:
                 filters.append(f"[{previous}][{number + 2}:v]overlay=repeatlast=1:"
                                f"enable='between(t,{cue.start:.6f},{end})*lt(t,{end})'[{label}]")
                 previous = label
-            filters.append(f"[{previous}]{_fades(render_duration)}[v]")
+            filters.append(f"[{previous}]{_fades(duration)}[v]")
             self._run([*argv,
                 "-filter_complex", ";".join(filters), "-map", "[v]", "-map", "1:a:0",
                 "-af", f"{_fades(audio_duration, audio=True)},apad",
-                "-t", str(render_duration), "-c:v", "libx264", "-preset", "fast",
-                "-pix_fmt", "yuv420p", "-r", str(FPS),
+                "-t", str(duration), "-c:v", "libx264", "-preset", "fast",
+                "-pix_fmt", "yuv420p", "-r", str(fps),
                 "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
                 "-f", "mp4", str(candidate),
             ], timeout=120, deadline=deadline)
+            if verify_tolerance is not None:
+                duration = self.verify_final(
+                    candidate, expected_duration=duration, tolerance=verify_tolerance, deadline=deadline,
+                ).duration
             candidate.replace(output)
-        return Segment(output, render_duration, motion, subtitles, timing)
+        return Segment(output, duration, motion, subtitles, timing)
 
     def concat(self, segments: list[Segment], *, output_path: Path, deadline: float | None = None) -> None:
         output = self.path_in_run(output_path)
@@ -461,12 +502,15 @@ class FFmpeg:
             finally:
                 manifest.unlink(missing_ok=True)
 
-    def verify_final(self, path: Path, *, expected_duration: Decimal, deadline: float | None = None) -> MediaInfo:
+    def verify_final(
+        self, path: Path, *, expected_duration: Decimal, deadline: float | None = None,
+        tolerance: Decimal = _DURATION_TOLERANCE,
+    ) -> MediaInfo:
         info = self.probe(path, deadline=deadline)
         if not (info.has_video and info.has_audio):
             raise FFmpegError("成片必须同时包含视频流和音频流")
-        if abs(info.duration - expected_duration) > _DURATION_TOLERANCE:
-            raise FFmpegError(f"成片时长 {info.duration} 秒，与渲染计划 {expected_duration} 秒相差超过 0.3 秒")
+        if abs(info.duration - expected_duration) > tolerance:
+            raise FFmpegError(f"成片时长 {info.duration} 秒，与渲染计划 {expected_duration} 秒相差超过 {tolerance} 秒")
         return info
 
     def _integrated_loudness(
