@@ -143,6 +143,12 @@ class HighlightsTests(unittest.TestCase):
                 folder = root / name
                 folder.mkdir()
                 (folder / "SKILL.md").write_text(f"---\nname: {name}\ndescription: select {name}\n---\n{body}\n")
+            animation = root / "knowledge-animation"
+            animation.mkdir()
+            (animation / "SKILL.md").write_text(
+                "---\nname: knowledge-animation\ndescription: animation\n"
+                "metadata:\n  workflow: knowledge-animation\n---\nANIMATION BODY\n"
+            )
             target = root / "second" / "SKILL.md"
             model = Mock(side_effect=[
                 '{"skill":"../first","reason":"尝试"}', '{"skill":"second","reason":"问答"}', response(),
@@ -157,6 +163,7 @@ class HighlightsTests(unittest.TestCase):
             self.assertNotEqual(result["skill"]["sha256"], updated["skill"]["sha256"])
             first, repair, chunk = [call.args[0] for call in model.call_args_list]
             self.assertIn('"name": "first"', first[0]["content"])
+            self.assertNotIn("knowledge-animation", first[0]["content"])
             self.assertNotIn("SECOND BODY", first[0]["content"])
             self.assertNotIn("SKILL.md", first[0]["content"])
             self.assertIn("&lt;/transcript&gt;", first[1]["content"])

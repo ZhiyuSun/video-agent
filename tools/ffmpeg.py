@@ -421,6 +421,9 @@ class FFmpeg:
         info = self.probe(audio)
         if not info.has_audio or info.duration > duration:
             raise FFmpegError("配音必须包含音频流且不能长于画面")
+        audio_format = {".mp3": "mp3", ".wav": "wav"}.get(audio.suffix)
+        if audio_format is None:
+            raise FFmpegError("帧序列配音必须是 MP3 或 WAV")
         return self._encode_subtitled_segment(
             source_args=[
                 "-f", "image2", "-framerate", str(fps), "-start_number", "0",
@@ -428,14 +431,31 @@ class FFmpeg:
             ],
             scene_filter="[0:v]setsar=1[scene]", audio=audio, output=output, duration=duration,
             audio_duration=info.duration, subtitle=subtitle, sentence_cues=sentence_cues,
-            fps=fps, motion="html", verify_tolerance=Decimal("0.05"),
+            fps=fps, motion="html", audio_format=audio_format, verify_tolerance=Decimal("0.05"),
         )
+
+    def join_narration(self, tracks: list[tuple[Path, Decimal]], output_path: Path) -> None:
+        """按时间轴长度拼接本地配音，统一为 48 kHz 单声道 PCM。"""
+        output = self.path_in_run(output_path)
+        if not tracks or any(not duration.is_finite() or duration <= 0 for _, duration in tracks):
+            raise FFmpegError("配音片段时长必须为正")
+        argv = ["ffmpeg", "-v", "error", "-nostdin", "-y"]
+        filters = []
+        for index, (path, duration) in enumerate(tracks):
+            argv.extend(["-protocol_whitelist", "file", "-f", "mp3", "-i", str(self.path_in_run(path))])
+            seconds = format(duration, "f")
+            filters.append(f"[{index}:a]aresample=48000,aformat=channel_layouts=mono,"
+                           f"apad=whole_dur={seconds},atrim=duration={seconds},asetpts=PTS-STARTPTS[a{index}]")
+        inputs = "".join(f"[a{i}]" for i in range(len(tracks)))
+        filters.append(f"{inputs}concat=n={len(tracks)}:v=0:a=1[a]")
+        self._run([*argv, "-filter_complex", ";".join(filters), "-map", "[a]", "-c:a", "pcm_s16le",
+                   "-f", "wav", str(output)], timeout=60)
 
     def _encode_subtitled_segment(
         self, *, source_args: list[str], scene_filter: str, audio: Path, output: Path,
         duration: Decimal, audio_duration: Decimal, subtitle: str,
         sentence_cues: tuple[SubtitleCue, ...], fps: int, motion: str,
-        deadline: float | None = None, verify_tolerance: Decimal | None = None,
+        deadline: float | None = None, verify_tolerance: Decimal | None = None, audio_format: str = "mp3",
     ) -> Segment:
         font = ImageFont.truetype(str(self._subtitle_font()), _SUBTITLE_SIZE)
         subtitles, timing = _caption_cues(subtitle, audio_duration, font, sentence_cues)
@@ -446,7 +466,7 @@ class FFmpeg:
             argv = [
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
                 "-protocol_whitelist", "file", *source_args,
-                "-protocol_whitelist", "file", "-f", "mp3", "-i", str(audio),
+                "-protocol_whitelist", "file", "-f", audio_format, "-i", str(audio),
             ]
             for number, cue in enumerate(subtitles):
                 subtitle_path = Path(scratch) / f"caption-{number}.png"

@@ -18,6 +18,7 @@ class Skill:
     name: str
     description: str
     path: Path
+    workflow: str = "highlights"
 
 
 @dataclass(frozen=True)
@@ -48,7 +49,13 @@ def _read_header(stream: BinaryIO, path: Path) -> Skill:
         raise ValueError(f"{path}: name 须为 1–64 位小写字母、数字或单连字符，并与目录名一致")
     if not isinstance(description, str) or not description.strip() or len(description) > 1024:
         raise ValueError(f"{path}: description 须为 1–1024 字的非空文本")
-    return Skill(name, description.strip(), path)
+    metadata = data.get("metadata", {})
+    if not isinstance(metadata, dict):
+        raise ValueError(f"{path}: metadata 须为 YAML 对象")
+    workflow = metadata.get("workflow", "highlights")
+    if not isinstance(workflow, str) or not _NAME.fullmatch(workflow):
+        raise ValueError(f"{path}: metadata.workflow 须使用小写字母、数字或单连字符")
+    return Skill(name, description.strip(), path, workflow)
 
 
 def scan_skills(root: Path = SKILLS_ROOT) -> dict[str, Skill]:
@@ -71,7 +78,7 @@ def load_skill(skill: Skill) -> LoadedSkill:
     content = skill.path.read_bytes()
     stream = BytesIO(content)
     if _read_header(stream, skill.path) != skill:
-        raise ValueError(f"{skill.path}: 目录信息已变更，请重启本次提取")
+        raise ValueError(f"{skill.path}: 目录信息已变更，请重新加载 Skill 目录")
     body = stream.read().decode("utf-8").strip()
     if not body:
         raise ValueError(f"{skill.path}: Skill 正文不能为空")

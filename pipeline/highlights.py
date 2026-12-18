@@ -297,7 +297,9 @@ def propose_highlights(
     with span("highlights", run_dir=run_dir, prompt_version=PROMPT_VERSION,
               overlap_seconds=overlap_seconds) as stage:
         transcript = Transcript.model_validate_json(path("transcript.json").read_bytes())
-        catalog = scan_skills()
+        catalog = {name: skill for name, skill in scan_skills().items() if skill.workflow == "highlights"}
+        if not catalog:
+            raise ValueError("未发现可用的高光 Skill")
         template = load_prompt()
         render_system = partial(template.system, schema_json(), bounds.min_seconds, bounds.max_seconds,
                                 preferences.title_chars)
