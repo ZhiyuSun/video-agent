@@ -314,6 +314,14 @@ python -m render.preview runs/<run_id> --shot 4 --title "水结冰，密度为�
 
 输出 `html-preview.mp4`。画面按 30 fps 从 `render/scene.html` 取样，字幕优先用已保存的句级时间戳，缺少时间戳时沿用按配音时长分配的逻辑。
 
+已有 `voice.json` 和配音文件时，可让模型为前 3–4 句写代码动画。在配置好 LLM 环境变量后运行：
+
+```bash
+python -m render.animation runs/<run_id> --lines 4 --thinking disabled
+```
+
+输出 `knowledge-animation.mp4`。`timeline.json` 保存配音时间轴，`animation-storyboard.json` 保存逐句分镜，`trace.jsonl` 保存 Skill、模型调用和校验记录。旧的一句一文件配音使用 MP3 的实测时长。单个配音文件有多句时，入口需要该文件的句级时间戳。
+
 每镜时长取分镜秒数和本地 MP3 时长的较大值，再向上对齐到 25 fps 的整帧。
 普通镜头按镜号轮换推近、拉远、左移和右移。示意图保留边缘余量，只做轻微推近。
 每镜首尾加 0.3 秒淡入淡出。音频在实际配音范围内淡入淡出，短于画面的部分补静音。

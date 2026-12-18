@@ -59,7 +59,7 @@ class ModelGateway:
 
         routes_by_name = {
             "storyboard": routes, "highlights": routes, "clip_review": routes,
-            "clip_query": routes, "channel_memory": routes,
+            "clip_query": routes, "channel_memory": routes, "knowledge_animation": routes,
         }
         self._routes = [llm.OpenAIChatModel(thinking=thinking, config=config) for config in routes_by_name[logical_model]]
         self._vision_routes = [
