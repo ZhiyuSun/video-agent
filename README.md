@@ -6,6 +6,26 @@
 
 分镜生成链路的分层和调用顺序见 [架构演进](docs/architecture/README.md)，每个阶段一份快照。
 
+## 代码渲染知识讲解动画
+
+<img src="docs/examples/knowledge-animation-review/preview.gif" alt="冰为什么浮在水上：代码动画前 8 秒预览" width="560">
+
+完整成片（22 秒，带配音和字幕）：[knowledge-animation.mp4](docs/examples/knowledge-animation-review/knowledge-animation.mp4)，审片记录：[animation-review.json](docs/examples/knowledge-animation-review/animation-review.json)。
+
+画面不再逐镜出图，而是让模型写一个纯函数 `render(t)`：配色、字体和模板由宿主固定，模型只决定每句话画面怎么动，所以全片风格一致。流程是配音时间轴 → 逐句分镜 → 函数体 → 离线沙箱校验 → 只看图的独立审片 → 带时间点的问题返工（最多 3 轮）→ 取最高分版本合成。已有配音的 run 上运行：
+
+```bash
+python -m render.animation runs/<run_id> --lines 4 --thinking disabled
+```
+
+和直接在 Claude Code 里用动画 skill 的区别：
+
+- **无人值守**：不需要人坐在旁边看草稿，校验和审片代替人工确认，返工有上限，最后一定交付并如实记录未达标项。
+- **模型代码当不可信输入**：静态检查、SVG 白名单、文字预算、冷热跳一致和死画面校验，代码在断网的 Worker 里执行；画面按配音的句级时间戳对齐，全程写进 Trace。
+- **便宜模型可用**：示例由 DeepSeek Flash 写代码并审片。
+
+架构与已知边界见 [第 8 周快照](docs/architecture/week8.md)。思路参考 [AzenYes/leaderai-media-toolkit 的 lead-knowledge-animation](https://github.com/AzenYes/leaderai-media-toolkit/tree/main/skills/lead-knowledge-animation)（MIT），借鉴了其工程契约、逐句分镜、信息预算和审片包的做法。原有的逐镜出图链路仍保留，作为备选渲染器。
+
 ## 一键启动
 
 准备好 Docker 和 Compose。复制模板后，先填写 `.env` 里的 `LLM_*` 主路由配置和
