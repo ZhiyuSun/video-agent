@@ -1,0 +1,138 @@
+{
+  "completed": true,
+  "stop_reason": "max_rounds",
+  "selected_round": 2,
+  "scores": {
+    "accuracy": 7,
+    "clarity": 6,
+    "motion": 7,
+    "transitions": 8
+  },
+  "below_threshold": [
+    "clarity"
+  ],
+  "rounds": [
+    {
+      "round": 1,
+      "status": "reviewed",
+      "scores": {
+        "accuracy": 6,
+        "clarity": 7,
+        "motion": 7,
+        "transitions": 6
+      },
+      "issues": [
+        {
+          "line_id": 0,
+          "time": 3.112,
+          "region": "画面中央，冰块的上下位置",
+          "problem": "句0结束时冰块已贴近水面，交界处（3.112–3.4s）冰块却又明显升到水面上方，与上一镜头并不连续，像是被重新摆位。",
+          "fix": "统一冰块位置：若句1要从水面上方下降，就在句0结尾先预留出上升位移；否则句1从交界处相同的高度开始下落。"
+        },
+        {
+          "line_id": 1,
+          "time": 7.6,
+          "region": "水面线横切冰块的位置",
+          "problem": "冰块降至水面后，画面上几乎整块都露在水面之上，顶端只与水面线相接，看不出旁白所说的“一部分没入水下”。",
+          "fix": "将冰块下沉到水面线穿过冰块中部左右，让下半部分位于水体矩形内，并让水面线遮挡该部分。"
+        },
+        {
+          "line_id": 2,
+          "time": 9.0,
+          "region": "水体截面中央的粒子群",
+          "problem": "旁白强调“四摄氏度时最重、水最密”，截图中粒子仅由紧密变为散乱再变回紧密，画面没有出现温度或密度变化的指示，观众无法判断此刻对应“四摄氏度”，也无法建立粒子疏密与“最重”的对应关系。",
+          "fix": "在粒子群由散到密的过程中叠加“4℃”“最密/最重”的标注，并在疏密变化时用一个密度条或“重—轻”对比符号同步指示。"
+        }
+      ],
+      "code_sha256": "306ccaa54e2fbaf0407769ee2c32822a77b4e0f2a83145cb8b139eaf3c87fa8a",
+      "images": [
+        "review/r1/line-00.jpg",
+        "review/r1/line-01.jpg",
+        "review/r1/line-02.jpg",
+        "review/r1/line-03.jpg",
+        "review/r1/boundary-00-01.jpg",
+        "review/r1/boundary-01-02.jpg",
+        "review/r1/boundary-02-03.jpg"
+      ]
+    },
+    {
+      "round": 2,
+      "status": "reviewed",
+      "scores": {
+        "accuracy": 7,
+        "clarity": 6,
+        "motion": 7,
+        "transitions": 8
+      },
+      "issues": [
+        {
+          "line_id": 2,
+          "time": 8.338,
+          "region": "画面右上方的小型胶囊状图形",
+          "problem": "该图形在句2中反复变化，但画面没有说明它代表什么；字幕同时写着“4℃最重”“结冰后变轻”，观众很难从可见图形判断密度或重量如何变化。",
+          "fix": "去掉或明确标注这个未解释的图形；若要表现密度变化，可在水体或冰块旁使用清晰标签的指示，分别显示4℃时的紧密状态和结冰后的稀疏状态。"
+        },
+        {
+          "line_id": 3,
+          "time": 16.26,
+          "region": "画面中央冰块内部的分子晶格",
+          "problem": "冰块内可见蓝色分子点和连接线，但六角晶格只在后段逐渐撑开，早期画面中太小且部分被水面线穿过，较小字号的“空隙变大，密度下降”也难以辨认，晶格、空隙和密度的因果关系不直观。",
+          "fix": "扩大并固定冰块内部的放大窗口，使完整的六角晶格始终可见；用清晰的分子圆点、氢键短线和大块留白标示六角环及空隙，并在晶格扩张时保留前后对照。"
+        }
+      ],
+      "code_sha256": "9ad68b9dad436a18f2a8fd078a4f2aac47f2f22aafe56f7ee3d3acd66b9ce3b2",
+      "images": [
+        "review/r2/line-00.jpg",
+        "review/r2/line-01.jpg",
+        "review/r2/line-02.jpg",
+        "review/r2/line-03.jpg",
+        "review/r2/boundary-00-01.jpg",
+        "review/r2/boundary-01-02.jpg",
+        "review/r2/boundary-02-03.jpg"
+      ]
+    },
+    {
+      "round": 3,
+      "status": "reviewed",
+      "scores": {
+        "accuracy": 7,
+        "clarity": 6,
+        "motion": 6,
+        "transitions": 8
+      },
+      "issues": [
+        {
+          "line_id": 2,
+          "time": 11.3,
+          "region": "右侧密度指示条与主图中分子点",
+          "problem": "指示条没有任何文字、刻度或图例，分子点的疏密变化也很轻微，观众只能看到圆点散开和指示条缩短，无法确定它对应水的密度或“变轻”的比较，不能独立支撑“4℃最重、结冰后变轻”的因果。",
+          "fix": "在指示条旁明确标注“水的密度”，增加“4℃”与“冰”两个刻度或对照状态；让4℃时的分子群先呈现紧密排列，再切换到明显疏散的冰晶排列，并在切换时保留前后对照。"
+        },
+        {
+          "line_id": 3,
+          "time": 14.8,
+          "region": "冰块内部放大框",
+          "problem": "放大框内少量大圆点先聚成一个近似花簇，随后只把周围少数圆点向外挪开；图中没有清晰、连续可见的分子间连接线和完整的六角晶格结构，因而“氢键把分子排成六角晶格”的关键机制主要依赖标题文字。",
+          "fix": "在圆点之间显示细连接线或键，先形成较完整的六角环/六角晶格，再用高亮空隙展示分子间距增大；放大框至少保证一组中心分子和外围六边形结构可辨认。"
+        },
+        {
+          "line_id": 1,
+          "time": 4.1,
+          "region": "冰块与水面交界",
+          "problem": "冰块落水后很快停在水面，画面中可见的水位线只切过六边形下部较浅的位置，图中没有足够清楚的浸没深度变化，难以直观看出“一部分没入水下”及冰块受浮力前的下降过程。",
+          "fix": "延长冰块从水面上方向下接近水面的动作，在入水瞬间用清晰的波浪或水面高亮表现接触；稳定后让水位线更明显地横穿冰块下部，并通过半透明或剖面区分水上、水下部分。"
+        }
+      ],
+      "code_sha256": "6f2b1205456b1e8ac429604cf342d4ab7518a5fbf026aba4b2989ffa5270492e",
+      "images": [
+        "review/r3/line-00.jpg",
+        "review/r3/line-01.jpg",
+        "review/r3/line-02.jpg",
+        "review/r3/line-03.jpg",
+        "review/r3/boundary-00-01.jpg",
+        "review/r3/boundary-01-02.jpg",
+        "review/r3/boundary-02-03.jpg"
+      ]
+    }
+  ]
+}

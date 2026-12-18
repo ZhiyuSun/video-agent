@@ -116,9 +116,21 @@ def validate_motion(page: AnimationPage, duration: Decimal) -> int:
     last = (ceil(duration * FPS) - 1) / FPS
     samples = sorted(set(samples + [max(0, last)]))
     cold = {}
+    violations = {}
     for t in samples:
         page.restart()
-        cold[t] = _pixel_hash(page.frame(t))
+        try:
+            cold[t] = _pixel_hash(page.frame(t))
+        except AnimationRejected as exc:
+            reason = str(exc).partition("页面错误：")[2]
+            # SVG 内容问题可跨句一次报告；超时和其他运行错误立即停止。
+            if not any(marker in reason for marker in ("超出每帧文字预算", "SVG 不支持", "SVG 文字须使用")):
+                raise
+            violations.setdefault(reason, str(exc))
+            if len(violations) >= 4:
+                break
+    if violations:
+        raise AnimationRejected("\n".join(violations.values()))
     page.restart()
     for t in reversed(samples):
         if cold[t] != _pixel_hash(page.frame(t)):

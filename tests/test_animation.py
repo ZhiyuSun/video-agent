@@ -6,12 +6,27 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from render.animation import generate_animation
-from render.browser import AnimationRejected
+from render.browser import AnimationRejected, validate_motion
 from render.timeline import Timeline
 from tools.ffmpeg import SubtitleCue
 
 
 class AnimationTest(unittest.TestCase):
+    def test_frame_validation_collects_distinct_content_errors_for_repair(self):
+        page = Mock()
+        first = "超出每帧文字预算：小字=[水面,冰]"
+        second = "超出每帧文字预算：小字=[晶格,空隙]"
+        page.frame.side_effect = [
+            AnimationRejected(f"t=0.000 秒页面错误：{first}"),
+            AnimationRejected(f"t=0.500 秒页面错误：{second}"),
+            AnimationRejected(f"t=0.967 秒页面错误：{second}"),
+        ]
+        with self.assertRaises(AnimationRejected) as caught:
+            validate_motion(page, Decimal(1))
+        self.assertIn(first, str(caught.exception))
+        self.assertIn(second, str(caught.exception))
+        self.assertEqual(str(caught.exception).count(second), 1)
+
     def test_validation_feedback_and_two_repairs(self):
         lines = tuple(SubtitleCue(f"句 {i}", Decimal(i), Decimal(i + 1)) for i in range(3))
         storyboard = {"lines": [

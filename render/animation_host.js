@@ -67,8 +67,8 @@
       throw new Error("返回内容不是有效的 SVG 片段");
     }
     const elements = parsed.documentElement.querySelectorAll("*");
-    let large = 0;
-    let small = 0;
+    const large = [];
+    const small = [];
     for (const node of elements) {
       if (node.namespaceURI !== ns || !tags.has(node.localName)) {
         throw new Error(`SVG 不支持元素 ${node.localName}`);
@@ -84,12 +84,15 @@
         if (!["large", "small"].includes(kind) || node.children.length) {
           throw new Error("SVG 文字须使用 class=\"large\" 或 class=\"small\"，正文只放文字");
         }
-        if (kind === "large") large++;
-        else small++;
+        if (kind === "large") large.push(node.textContent.slice(0, 30));
+        else small.push(node.textContent.slice(0, 30));
       }
     }
-    if (large > 1 || small + Number(lines.some(line => line.start <= t && t < line.end)) > 2) {
-      throw new Error("超出每帧文字预算：最多 1 处大字和 2 处小字（含字幕）");
+    const caption = Number(lines.some(line => line.start <= t && t < line.end));
+    if (large.length > 1 || small.length + caption > 2) {
+      throw new Error("超出每帧文字预算：大字=" + JSON.stringify(large) +
+        "；小字=" + JSON.stringify(small) + "；字幕=" + caption +
+        "。最多 1 处大字和 2 处小字（含字幕），请删去多余文字元素");
     }
     stage.replaceChildren(...parsed.documentElement.children);
   };

@@ -36,12 +36,15 @@ _CODE_CONTRACT = """
 支持 g、path、rect、circle、ellipse、line、polyline、polygon、text。
 属性限几何、transform、opacity、fill、stroke、stroke-width、stroke-dasharray、stroke-dashoffset、stroke-linecap、
 stroke-linejoin、fill-opacity、stroke-opacity、text-anchor、dominant-baseline、class。
+不要使用未列出的元素和属性，例如 defs、clipPath、clip-path、style、滤镜和渐变。
 填色和线色用 none、currentColor 或 var(--paper/ink/guide/fill/line/accent/muted) 中的单个变量，
 例如 fill="var(--accent)"。文字用 class="large" 或 class="small"，不要改变字体。
 每个时刻整份 SVG 最多有一个 class="large" 的 text 和一个 class="small" 的 text，
 包括各组和各场景中同时存在的标签；不要为了淡入淡出而同时返回两份标签。
 有一个醒目的关键词就可以省略小字，用形状和移动表达对比。宿主会另烧一处字幕。
-可以先计算本句的图形，再由函数末尾统一输出本句一处大字和可选的一处小字。
+实现文字时，在各句分支只给 largeText、smallText 变量赋值，SVG 图形分支中不要出现 text 元素。
+所有分支结束后统一追加一处大字和至多一处小字。需要两个关键词时放在同一个文字元素中。
+透明度为 0 的文字元素也会计数；不需要的文字直接省略。
 用连续可见的位移、形成或状态变化解释主体。每个分支都定义它使用的变量。
 L[i].start 和 L[i].end 是已测配音时间，用它们及句内偏移安排动作。
 """
