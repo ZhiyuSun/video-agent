@@ -46,6 +46,8 @@ class ModelGateway:
     def __init__(self, logical_model: str, *, thinking: Literal["enabled", "disabled"] | None = None) -> None:
         env = os.environ.copy()
         primary = {name: env.get(name, "").strip() for name in ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL")}
+        if logical_model == "animation_review":
+            primary["LLM_MODEL"] = env.get("LLM_ANIMATION_REVIEW_MODEL", "").strip() or primary["LLM_MODEL"]
         routes = [primary]
         fallback_model = env.get("LLM_FALLBACK_MODEL", "").strip()
         if fallback_model:
@@ -59,7 +61,7 @@ class ModelGateway:
 
         routes_by_name = {
             "storyboard": routes, "highlights": routes, "clip_review": routes,
-            "clip_query": routes, "channel_memory": routes, "knowledge_animation": routes,
+            "clip_query": routes, "channel_memory": routes, "knowledge_animation": routes, "animation_review": routes,
         }
         self._routes = [llm.OpenAIChatModel(thinking=thinking, config=config) for config in routes_by_name[logical_model]]
         self._vision_routes = [

@@ -322,6 +322,8 @@ python -m render.animation runs/<run_id> --lines 4 --thinking disabled
 
 输出 `knowledge-animation.mp4`。`timeline.json` 保存配音时间轴，`animation-storyboard.json` 保存逐句分镜，`trace.jsonl` 保存 Skill、模型调用和校验记录。旧的一句一文件配音使用 MP3 的实测时长。单个配音文件有多句时，入口需要该文件的句级时间戳。
 
+动画通过代码校验后自动审片。需配置支持图像输入的模型路由（`LLM_SUPPORTS_VISION=1`），可用 `LLM_ANIMATION_REVIEW_MODEL` 指定同一 API 下专门的视觉审片模型。审片请求使用独立上下文，不包含代码和上轮分数。审片包保存在 `review/r<轮次>/`，结果写入 `animation-review.json`。四项均达到 7 分即通过，最多审三版（初版及两次质量返工），未达标时选择总分最高的已审版本，同分保留较早版本。
+
 每镜时长取分镜秒数和本地 MP3 时长的较大值，再向上对齐到 25 fps 的整帧。
 普通镜头按镜号轮换推近、拉远、左移和右移。示意图保留边缘余量，只做轻微推近。
 每镜首尾加 0.3 秒淡入淡出。音频在实际配音范围内淡入淡出，短于画面的部分补静音。
