@@ -8,6 +8,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 from render.browser import AnimationPage, animation_page
+from render.theme import AnimationTheme
 from tools.ffmpeg import find_cjk_font, resolve_run_path
 
 
@@ -33,21 +34,22 @@ def _sheet(page: AnimationPage, times: list[Decimal], path: Path, *, columns: in
     rows = (len(times) + columns - 1) // columns
     font_path = find_cjk_font()
     font = ImageFont.truetype(str(font_path), 18) if font_path else ImageFont.load_default(size=18)
-    with Image.new("RGB", (columns * (width + gap) + gap, rows * (height + label + gap) + gap), "#eaf5f7") as sheet:
+    with Image.new("RGB", (columns * (width + gap) + gap, rows * (height + label + gap) + gap), "#f2f2f2") as sheet:
         draw = ImageDraw.Draw(sheet)
         for i, t in enumerate(times):
             x, y = gap + (i % columns) * (width + gap), gap + (i // columns) * (height + label + gap)
             with Image.open(BytesIO(page.frame(float(t)))) as frame:
                 sheet.paste(frame.convert("RGB").resize((width, height), Image.Resampling.LANCZOS), (x, y))
-            draw.text((x + 5, y + height + 3), f"{t:.3f}s", font=font, fill="#183740")
+            draw.text((x + 5, y + height + 3), f"{t:.3f}s", font=font, fill="#222222")
         sheet.save(path, format="JPEG", quality=90)
 
 
-def build_review_pack(run: Path, *, round_number: int, body: str, lines: list[dict], duration: Decimal) -> list[ReviewImage]:
+def build_review_pack(run: Path, *, round_number: int, body: str, lines: list[dict], duration: Decimal,
+                      theme: AnimationTheme | None = None) -> list[ReviewImage]:
     directory = resolve_run_path(run, run / "review" / f"r{round_number}")
     directory.mkdir(parents=True, exist_ok=True)
     images = []
-    with animation_page(body, lines) as page:
+    with animation_page(body, lines, theme=theme) as page:
         page.restart()
         for row in lines:
             line_id = row["id"]

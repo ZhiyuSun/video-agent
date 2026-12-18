@@ -12,7 +12,7 @@
 
 完整成片（22 秒，带配音和字幕）：[knowledge-animation.mp4](docs/examples/knowledge-animation-review/knowledge-animation.mp4)，审片记录：[animation-review.json](docs/examples/knowledge-animation-review/animation-review.json)。
 
-画面不再逐镜出图，而是让模型写一个纯函数 `render(t)`：配色、字体和模板由宿主固定，模型只决定每句话画面怎么动，所以全片风格一致。流程是配音时间轴 → 逐句分镜 → 函数体 → 离线沙箱校验 → 只看图的独立审片 → 带时间点的问题返工（最多 3 轮）→ 取最高分版本合成。已有配音的 run 上运行：
+画面不再逐镜出图，而是让模型写一个纯函数 `render(t)`：规划层按每条视频的题材生成配色、字体类型和视觉风格，宿主校验并固定本片主题，代码、审片和最终渲染共用。主题及 SHA-256 保存在 `animation-storyboard.json` 和 Trace 中。流程是配音时间轴 → 主题与逐句分镜 → 函数体 → 离线沙箱校验 → 只看图的独立审片 → 带时间点的问题返工（最多 3 轮）→ 取最高分版本合成。已有配音的 run 上运行：
 
 ```bash
 python -m render.animation runs/<run_id> --lines 4 --thinking disabled

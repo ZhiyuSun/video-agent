@@ -29,11 +29,12 @@ metadata:
 - 位置、透明度和可见性用 `t`、关键帧与插值计算。禁止用 CSS `transition`、`animation`，禁止随机数、系统时钟，以及 `setTimeout`、`setInterval`、`requestAnimationFrame` 驱动画面。帧之间不累计位置或修改共享状态。
 - 在同一渲染环境加载完字体后，截取同一个 `t` 的画面，再跳到另一个时刻并跳回。逐像素对比两次截图。
 
-## 固定主题
+## 全片视觉主题
 
-使用项目现有 HTML 模板的配色和字体。生成的动画只引用这些值，任何镜头都不改色值或字体。
+规划全片时，根据题材、情绪和需要解释的关系设计一份主题。可以选择冷暖色、浅底或深底，并用对照色区分有不同含义的对象。不要习惯性地沿用某一种配色。
 
-- 配色：底色 `#eaf5f7`，正文 `#183740`，辅助轮廓 `#86afb5`，填充 `#c4e8eb`，线条 `#34808b`，强调 `#146777`，次要元素 `#587d85`。
-- 字体：`"PingFang SC", "Noto Sans CJK SC", "Hiragino Sans GB", sans-serif`。
+- `theme.colors` 使用具体十六进制色值。paper 作底色，ink 作正文，guide 作参考线，fill 作主体填充，line 作线条，accent 作主强调，muted 作次要元素。需要比较对象时可选 accent2。正文与底色应有清晰对比。
+- `theme.font` 按题材选择 sans（理性、技术）或 serif（叙事、人文），宿主映射到本地 CJK 字体。
+- `theme.style` 写清适合本题的图形表现方式和色彩含义，例如技术剖视、自然观察或手绘线描。确定后全片各句、代码返工及审片沿用本片主题。用已声明的颜色角色、透明度和形状表达层次。
 
 参考 [Lead 知识讲解动画的逐句分镜和信息预算](https://github.com/AzenYes/leaderai-media-toolkit/blob/main/skills/lead-knowledge-animation/SKILL.md#4-逐句分镜写进-workfilmmd)和[工程契约](https://github.com/AzenYes/leaderai-media-toolkit/blob/main/skills/lead-knowledge-animation/references/工程契约.md)。

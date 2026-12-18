@@ -13,6 +13,7 @@ from pathlib import Path
 from PIL import Image
 
 from render.preview import FPS, TEMPLATE
+from render.theme import AnimationTheme
 from tools.ffmpeg import HEIGHT, WIDTH, FFmpegError
 
 _HOST = Path(__file__).with_name("animation_host.js")
@@ -42,8 +43,6 @@ def parse_body(raw: str) -> str:
         source = fenced[1].strip()
     if not source or len(source) > 16000:
         raise AnimationRejected("函数体必须非空且最多 16000 字符")
-    if re.match(r"function\s+render\s*\(", source):
-        raise AnimationRejected("只返回 render(t) 的函数体，不要包含外层 function 声明")
     blocked = list(dict.fromkeys(_BLOCKED.findall(source)))
     if blocked:
         raise AnimationRejected("出现禁用标记：" + "、".join(blocked))
@@ -72,7 +71,7 @@ class AnimationPage:
 
 
 @contextmanager
-def animation_page(body: str, lines: list[dict]) -> Iterator[AnimationPage]:
+def animation_page(body: str, lines: list[dict], *, theme: AnimationTheme | None = None) -> Iterator[AnimationPage]:
     try:
         from playwright.sync_api import Error, sync_playwright
     except ModuleNotFoundError as exc:
@@ -106,8 +105,10 @@ def animation_page(body: str, lines: list[dict]) -> Iterator[AnimationPage]:
             page = context.new_page()
             page.on("pageerror", lambda error: problems.append(str(error)))
             page.set_content(html + style)
+            page.evaluate(_HOST.read_text(encoding="utf-8"), {
+                "body": body, "lines": lines, "theme": theme.model_dump(exclude_none=True) if theme else None,
+            })
             page.evaluate("() => document.fonts.ready.then(() => true)")
-            page.evaluate(_HOST.read_text(encoding="utf-8"), {"body": body, "lines": lines})
             yield AnimationPage(page, Error, problems)
         finally:
             browser.close()
