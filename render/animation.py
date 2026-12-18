@@ -1,7 +1,8 @@
-"""把已有配音的前 3–4 句生成 HTML 动画并合成 MP4。"""
+"""把已有配音生成 HTML 动画并合成 MP4，最多八句。"""
 
 import argparse
 import json
+from collections.abc import Callable
 from decimal import ROUND_CEILING, Decimal
 from hashlib import sha256
 from html import escape
@@ -13,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from agent.validated_generation import GenerationCallFailed, GenerationExhausted, generate_validated
 from agent.validation import ValidationIssue, _unwrap_json_fence
 from llm_types import Message, ModelCall, ModelCallError
-from render.browser import AnimationRejected, animation_page, parse_body, validate_motion
+from render.browser import AnimationRejected, animation_page, chromium_sandbox_enabled, parse_body, validate_motion
 from render.preview import FPS
 from render.review import AnimationReview, review_animation
 from render.review_pack import build_review_pack
@@ -21,6 +22,7 @@ from render.timeline import prepare_timeline, timeline_rows
 from runtime.gateway import ModelGateway
 from runtime.redaction import run_redactor
 from runtime.trace import call_traced, span
+from schemas import MAX_ANIMATION_LINES
 from skills.loader import load_skill, scan_skills
 from toolkit.artifacts import write_atomic, write_run_record
 from tools.ffmpeg import FFmpeg, FFmpegError, Segment
@@ -47,6 +49,7 @@ stroke-linejoin、fill-opacity、stroke-opacity、text-anchor、dominant-baselin
 透明度为 0 的文字元素也会计数；不需要的文字直接省略。
 用连续可见的位移、形成或状态变化解释主体。每个分支都定义它使用的变量。
 L[i].start 和 L[i].end 是已测配音时间，用它们及句内偏移安排动作。
+函数体上限 16000 字符。全片复用图形、插值与布局函数，避免为每句复制相似的长代码。
 """
 
 
@@ -61,7 +64,7 @@ class AnimationLine(BaseModel):
 
 class AnimationStoryboard(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
-    lines: list[AnimationLine] = Field(min_length=3, max_length=4)
+    lines: list[AnimationLine] = Field(min_length=1, max_length=MAX_ANIMATION_LINES)
 
 
 def _data_section(name: str, data: object) -> str:
@@ -98,10 +101,9 @@ def _storyboard(skill: str, rows: list[dict], model: ModelCall) -> AnimationStor
 
 
 def _generate_checked_code(
-    model: ModelCall, messages: list[Message], *, directory: Path, rows: list[dict],
-    duration: Decimal, frame_count: int, round_number: int,
+    model: ModelCall, messages: list[Message], *, rows: list[dict],
+    duration: Decimal, round_number: int,
 ) -> str:
-    directory.mkdir()
     original = list(messages)
     for attempt in range(1, MAX_CODE_REPAIRS + 2):
         with span("animation.code_generation", attempt=attempt, round=round_number):
@@ -114,10 +116,6 @@ def _generate_checked_code(
                     check["phase"] = "browser"
                     with animation_page(body, rows) as page:
                         check["samples"] = validate_motion(page, duration)
-                        check["phase"] = "frames"
-                        with span("animation.frames", frame_count=frame_count, fps=FPS):
-                            for index in range(frame_count):
-                                (directory / f"frame-{index:06d}.png").write_bytes(page.frame(index / FPS))
                 except AnimationRejected as exc:
                     check["reason"] = str(exc)
                     raise
@@ -134,11 +132,14 @@ def _generate_checked_code(
     raise AssertionError("代码生成次数计算错误")
 
 
-def generate_animation(run_dir: Path, *, count: int, model: ModelCall, reviewer: ModelCall | None = None) -> Segment:
+def generate_animation(run_dir: Path, *, count: int | None = None, model: ModelCall,
+                       reviewer: ModelCall | None = None, report: Callable[[str], None] = lambda _: None) -> Segment:
     renderer = FFmpeg(run_dir)
     renderer.check_requirements()
     run = renderer.run_dir
-    with span("knowledge_animation", run_dir=run, sentence_count=count):
+    with span("knowledge_animation", run_dir=run, sentence_count=count,
+              chromium_sandbox=chromium_sandbox_enabled()):
+        report("animation_code")
         timeline = prepare_timeline(renderer, count)
         rows = timeline_rows(timeline)
         skill = scan_skills()[SKILL_NAME]
@@ -160,9 +161,16 @@ def generate_animation(run_dir: Path, *, count: int, model: ModelCall, reviewer:
             directory, body = _review_loop(
                 renderer=renderer, scratch=Path(scratch), model=model, reviewer=reviewer or model,
                 messages=messages, rows=rows, storyboard=storyboard.model_dump(), duration=timeline.duration,
-                frame_count=frame_count,
+                report=report,
             )
 
+            report("render")
+            directory.mkdir()
+            with span("animation.frames", frame_count=frame_count, fps=FPS):
+                with animation_page(body, rows) as page:
+                    page.restart()
+                    for index in range(frame_count):
+                        (directory / f"frame-{index:06d}.png").write_bytes(page.frame(index / FPS))
             with span("animation.mux", fps=FPS, frame_count=frame_count):
                 audio = directory / "narration.wav"
                 renderer.join_narration(timeline.tracks, audio)
@@ -178,7 +186,8 @@ def generate_animation(run_dir: Path, *, count: int, model: ModelCall, reviewer:
 
 def _review_loop(
     *, renderer: FFmpeg, scratch: Path, model: ModelCall, reviewer: ModelCall, messages: list[Message],
-    rows: list[dict], storyboard: dict, duration: Decimal, frame_count: int,
+    rows: list[dict], storyboard: dict, duration: Decimal,
+    report: Callable[[str], None] = lambda _: None,
 ) -> tuple[Path, str]:
     run = renderer.run_dir
     rounds: list[dict] = []
@@ -190,18 +199,20 @@ def _review_loop(
         directory = scratch / f"r{number}"
         try:
             if number == 1:
-                body = _generate_checked_code(model, round_messages, directory=directory, rows=rows,
-                                              duration=duration, frame_count=frame_count, round_number=number)
+                body = _generate_checked_code(model, round_messages, rows=rows,
+                                              duration=duration, round_number=number)
             else:
                 with span("animation.rework", round=number, issues=feedback):
-                    body = _generate_checked_code(model, round_messages, directory=directory, rows=rows,
-                                                  duration=duration, frame_count=frame_count, round_number=number)
+                    body = _generate_checked_code(model, round_messages, rows=rows,
+                                                  duration=duration, round_number=number)
         except AnimationRejected as exc:
             if best is None:
                 raise
             stop_reason = "rework_validation_exhausted"
             rounds.append({"round": number, "status": "engineering_failed", "reason": str(exc)})
             break
+        if number == 1:
+            report("review")
         with span("animation.review_pack", round=number) as pack:
             images = build_review_pack(run, round_number=number, body=body, lines=rows, duration=duration)
             pack["images"] = len(images)
@@ -239,7 +250,8 @@ def _review_loop(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dir", type=Path)
-    parser.add_argument("--lines", type=int, choices=(3, 4), default=4)
+    parser.add_argument("--lines", type=int, choices=range(1, MAX_ANIMATION_LINES + 1),
+                        help="只制作前 N 句；默认制作全片")
     parser.add_argument("--thinking", choices=("enabled", "disabled"), default="disabled")
     args = parser.parse_args(argv)
     model = ModelGateway("knowledge_animation", thinking=args.thinking)

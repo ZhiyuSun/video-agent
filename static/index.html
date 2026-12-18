@@ -47,6 +47,7 @@
     <select id="mode">
       <option value="clip">视频切片</option>
       <option value="video">主题成片</option>
+      <option value="animation">知识动画</option>
     </select>
     <div id="clip-fields">
       <label for="file">视频文件</label>
@@ -104,17 +105,21 @@
     queued: ['排队中', 0], transcribing: ['正在转写', 1], highlighting: ['正在寻找高光', 2],
     clipping: ['正在审片和渲染', 3], storyboarding: ['正在生成分镜', 1], images: ['正在出图', 2],
     voice: ['正在配音', 3], rendering: ['正在合成', 4],
+    animation_code: ['正在生成动画代码', 3], review: ['正在审片和返工', 4], render: ['正在渲染成片', 5],
     done: ['已完成'], failed: ['处理失败'], cancelled: ['已取消'],
   };
 
   function chooseMode() {
-    const isVideo = mode.value === 'video';
+    const isVideo = mode.value !== 'clip';
+    const isAnimation = mode.value === 'animation';
     document.querySelector('#clip-fields').hidden = isVideo;
     document.querySelector('#video-fields').hidden = !isVideo;
     fileInput.disabled = isVideo;
     topic.disabled = seconds.disabled = !isVideo;
     topic.required = seconds.required = isVideo;
-    button.textContent = isVideo ? '生成视频' : '开始切片';
+    seconds.max = isAnimation ? '40' : '60';
+    if (isAnimation && seconds.valueAsNumber > 40) seconds.value = '30';
+    button.textContent = isAnimation ? '生成知识动画' : isVideo ? '生成视频' : '开始切片';
   }
   mode.addEventListener('change', chooseMode);
 
@@ -155,8 +160,10 @@
       if (!response.ok) throw new Error();
       const data = await response.json();
       if (activeRun !== runId) return;
-      const isVideo = kind === 'video';
-      showClips(runId, isVideo ? [{name: 'final.mp4', title: '成片'}] : data.clips, isVideo);
+      const isVideo = kind === 'video' || kind === 'animation';
+      const title = kind === 'animation' ? '知识动画' : '成片';
+      showClips(runId, isVideo ? [{name: kind === 'animation' ? 'knowledge-animation.mp4' : 'final.mp4', title}] : data.clips, isVideo);
+      if (kind === 'animation') resultTitle.textContent = '知识动画';
     } catch {
       if (activeRun === runId) connection.textContent = '暂时无法读取成片，刷新页面可重新读取。';
     }
@@ -193,8 +200,8 @@
       if (data.seq <= lastSeen) return;
       lastSeen = data.seq;
       const [label, value] = phases[data.stage];
-      bar.max = data.kind === 'video' ? 5 : 4;
-      if (value !== undefined) bar.value = value;
+      bar.max = data.kind === 'animation' ? 6 : data.kind === 'video' ? 5 : 4;
+      if (value !== undefined) bar.value = data.kind === 'animation' && data.stage === 'voice' ? 2 : value;
       if (data.stage === 'done') bar.value = bar.max;
       const step = document.createElement('li');
       step.textContent = label;
@@ -237,7 +244,7 @@
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const isVideo = mode.value === 'video';
+    const isVideo = mode.value !== 'clip';
     const file = fileInput.files[0];
     message.textContent = '';
     if (!isVideo && !file) return;
@@ -248,7 +255,8 @@
     button.disabled = true;
     button.textContent = isVideo ? '正在提交…' : '正在上传…';
     try {
-      const response = await fetch(isVideo ? '/videos' : '/runs', {
+      const endpoint = mode.value === 'animation' ? '/animations' : isVideo ? '/videos' : '/runs';
+      const response = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': isVideo ? 'application/json' : 'application/octet-stream',

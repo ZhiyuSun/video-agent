@@ -7,11 +7,29 @@ from unittest.mock import Mock, patch
 
 from render.animation import generate_animation
 from render.browser import AnimationRejected, validate_motion
-from render.timeline import Timeline
-from tools.ffmpeg import SubtitleCue
+from render.timeline import Timeline, prepare_timeline, timeline_rows
+from tools.ffmpeg import FFmpeg, MediaInfo, SubtitleCue
 
 
 class AnimationTest(unittest.TestCase):
+    def test_full_timeline_uses_all_six_sentences_and_planned_duration(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            run = Path(scratch)
+            voices = {"shots": [
+                {"shot": i, "status": "success", "narration": f"第{i}句。", "storyboard_seconds": 5,
+                 "subtitles": [{"text": f"第{i}句。", "start_ms": 0, "end_ms": 2500}]}
+                for i in range(1, 7)
+            ]}
+            (run / "voice.json").write_text(json.dumps(voices))
+            renderer = FFmpeg(run)
+            with patch.object(renderer, "probe", return_value=MediaInfo(Decimal(3), False, True)):
+                timeline = prepare_timeline(renderer)
+            self.assertEqual(len(timeline.lines), 6)
+            self.assertEqual(timeline.duration, Decimal(30))
+            self.assertEqual(timeline_rows(timeline)[-1]["start"], 25)
+            self.assertEqual(timeline_rows(timeline)[-1]["end"], 27.5)
+            self.assertEqual(timeline_rows(timeline)[-1]["scene_end"], 30)
+
     def test_frame_validation_collects_distinct_content_errors_for_repair(self):
         page = Mock()
         first = "超出每帧文字预算：小字=[水面,冰]"

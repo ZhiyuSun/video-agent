@@ -82,6 +82,37 @@ class VideoServiceProgressTests(unittest.TestCase):
         self.assertEqual(client.get(path + "/video", headers={"Range": "bytes=0-1"}).content, b"vi")
         self.assertEqual(calls, [("自行车", 50)])
 
+    def test_animation_uses_same_queue_and_quota_and_serves_selected_media(self):
+        calls = []
+        def animation(run_dir, report, *, topic, seconds):
+            calls.append((topic, seconds))
+            for stage in ("storyboarding", "voice", "animation_code", "review", "render"):
+                report(stage)
+            (run_dir / "knowledge-animation.mp4").write_bytes(b"animation")
+            return []
+
+        with patch.dict(os.environ, {"LLM_SUPPORTS_VISION": "1"}):
+            client = self.client(animation_process=animation, video_process=lambda *_, **__: [])
+            for seconds in (14, 41):
+                self.assertEqual(client.post("/animations", json={"topic": "杠杆", "seconds": seconds},
+                                             headers=self.headers).status_code, 422)
+            response = client.post("/animations", json={"topic": "杠杆", "seconds": 30}, headers=self.headers)
+            self.assertEqual(response.status_code, 202)
+            path = "/runs/" + response.json()["run_id"]
+            self.wait_for(client, path, "done")
+            records = self.events(client, path)
+            self.assertEqual([row["stage"] for row in records],
+                             ["queued", "storyboarding", "voice", "animation_code", "review", "render", "done"])
+            self.assertTrue(all(row["kind"] == "animation" for row in records))
+            self.assertEqual(client.get(path + "/video", headers={"Range": "bytes=0-2"}).content, b"ani")
+            self.assertEqual(calls, [("杠杆", 30)])
+            self.assertEqual(client.post("/videos", json={"topic": "自行车", "seconds": 20},
+                                         headers=self.headers).status_code, 202)
+            self.assertEqual(client.post("/animations", json={"topic": "杠杆", "seconds": 30},
+                                         headers=self.headers).status_code, 202)
+            self.assertEqual(client.post("/animations", json={"topic": "杠杆", "seconds": 30},
+                                         headers=self.headers).status_code, 429)
+
     def test_web_pipeline_reuses_run_directory_and_sets_thinking_by_stage(self):
         storyboard = SimpleNamespace(shots=[object()])
         stages = []

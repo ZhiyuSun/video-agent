@@ -51,7 +51,7 @@ def build_review_pack(run: Path, *, round_number: int, body: str, lines: list[di
         page.restart()
         for row in lines:
             line_id = row["id"]
-            times = sentence_times(Decimal(str(row["start"])), Decimal(str(row["end"])))
+            times = sentence_times(Decimal(str(row["start"])), Decimal(str(row.get("scene_end", row["end"]))))
             path = resolve_run_path(run, directory / f"line-{line_id:02d}.jpg")
             _sheet(page, times, path, columns=4, width=384)
             images.append(ReviewImage(path, f"句 ID {line_id}，每 0.5 秒，从左到右再向下"))

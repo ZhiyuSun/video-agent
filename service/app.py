@@ -23,6 +23,9 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
 from pipeline.clips import create_clips
+from pipeline.animation import (
+    AnimationPipelineError, MAX_ANIMATION_SECONDS, MIN_ANIMATION_SECONDS, produce_animation,
+)
 from pipeline.highlights import propose_highlights
 from skills.loader import scan_skills
 from pipeline.transcript import transcribe_run
@@ -50,7 +53,11 @@ class VideoRequest(BaseModel):
     seconds: int = Field(ge=15, le=60)
 
 
-async def read_video_request(request: Request) -> VideoRequest:
+class AnimationRequest(VideoRequest):
+    seconds: int = Field(ge=MIN_ANIMATION_SECONDS, le=MAX_ANIMATION_SECONDS)
+
+
+async def read_video_request(request: Request, *, animation: bool = False) -> VideoRequest:
     if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
         raise HTTPException(415, "请提交 JSON")
     body = bytearray()
@@ -62,9 +69,11 @@ async def read_video_request(request: Request) -> VideoRequest:
     except ClientDisconnect:
         raise HTTPException(400, "提交已中断") from None
     try:
-        return VideoRequest.model_validate_json(body)
+        schema = AnimationRequest if animation else VideoRequest
+        return schema.model_validate_json(body)
     except ValidationError:
-        raise HTTPException(422, "主题需为 1–200 字，时长需为 15–60 的整数秒") from None
+        limit = MAX_ANIMATION_SECONDS if animation else 60
+        raise HTTPException(422, f"主题需为 1–200 字，时长需为 15–{limit} 的整数秒") from None
 
 
 def process_video(run_dir: Path, report: Report, *, topic: str, seconds: int) -> list[dict]:
@@ -77,6 +86,15 @@ def process_video(run_dir: Path, report: Report, *, topic: str, seconds: int) ->
     generate_video(
         run_dir, report=report, thinking="disabled", sync_voice=os.environ.get("VIDEO_AGENT_SYNC_VOICE") == "1",
     )
+    return []
+
+
+def process_animation(run_dir: Path, report: Report, *, topic: str, seconds: int) -> list[dict]:
+    try:
+        produce_animation(topic, seconds, run_dir=run_dir, report=report,
+                          sync_voice=os.environ.get("VIDEO_AGENT_SYNC_VOICE") == "1")
+    except AnimationPipelineError as exc:
+        raise JobFailed(str(exc)) from exc
     return []
 
 
@@ -108,6 +126,7 @@ def create_app(
     *, runs_root: Path = PROJECT_ROOT / "runs", invite_codes: tuple[str, ...] | None = None,
     process: Callable[[Path, Report], list[dict]] = process_clip,
     video_process: Callable[..., list[dict]] = process_video,
+    animation_process: Callable[..., list[dict]] = process_animation,
 ) -> FastAPI:
     root = runs_root.resolve()
 
@@ -179,17 +198,26 @@ def create_app(
             app.state.worker.queue.put((run_dir, process))
         return {"run_id": run_dir.name}
 
-    @app.post("/videos", status_code=202)
-    async def submit_video(request: Request):
+    async def submit_topic(request: Request, *, kind: str, handler: Callable[..., list[dict]]):
         admission = app.state.admission
         invite = admission.authorize(request)
         admission.check_available(invite)
-        video = await read_video_request(request)
+        video = await read_video_request(request, animation=kind == "animation")
         if not os.environ.get("MINIMAX_API_KEY", "").strip():
             raise HTTPException(503, "服务器尚未配置 MiniMax，无法生成主题视频。")
-        run_dir = new_run(invite, "video")
-        app.state.worker.queue.put((run_dir, partial(video_process, topic=video.topic, seconds=video.seconds)))
+        if kind == "animation" and os.environ.get("LLM_SUPPORTS_VISION", "").strip().lower() not in {"1", "true"}:
+            raise HTTPException(503, "服务器尚未启用视觉模型，无法审片。")
+        run_dir = new_run(invite, kind)
+        app.state.worker.queue.put((run_dir, partial(handler, topic=video.topic, seconds=video.seconds)))
         return {"run_id": run_dir.name}
+
+    @app.post("/videos", status_code=202)
+    async def submit_video(request: Request):
+        return await submit_topic(request, kind="video", handler=video_process)
+
+    @app.post("/animations", status_code=202)
+    async def submit_animation(request: Request):
+        return await submit_topic(request, kind="animation", handler=animation_process)
 
     @app.get("/runs/{run_id}")
     async def get_run(run_id: str):
@@ -228,9 +256,10 @@ def create_app(
     @app.get("/runs/{run_id}/video")
     async def get_video(run_id: str):
         run_dir, status = lookup(run_id)
-        path = run_dir / "final.mp4"
+        kind = read_submission(run_dir).get("kind")
+        path = run_dir / ("knowledge-animation.mp4" if kind == "animation" else "final.mp4")
         if (
-            status["stage"] != "done" or read_submission(run_dir).get("kind") != "video"
+            status["stage"] != "done" or kind not in {"video", "animation"}
             or path.is_symlink() or not path.is_file()
         ):
             raise HTTPException(404, "成片不存在")

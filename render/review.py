@@ -84,7 +84,9 @@ def review_animation(*, lines: list[dict], storyboard: dict, images: list[Review
                 errors.append({"path": f"issues.{index}.line_id", "code": "line_id", "message": "句 ID 不存在"})
                 continue
             row = lines[issue.line_id]
-            if not max(0, row["start"] - .6) <= issue.time <= min(lines[-1]["end"], row["end"] + .6):
+            scene_end = row.get("scene_end", row["end"])
+            final_end = lines[-1].get("scene_end", lines[-1]["end"])
+            if not max(0, row["start"] - .6) <= issue.time <= min(final_end, scene_end + .6):
                 errors.append({"path": f"issues.{index}.time", "code": "time_range",
                                "message": "时间必须落在该句或其交界前后 0.6 秒范围内"})
         if review.scores.below_threshold and not review.issues:

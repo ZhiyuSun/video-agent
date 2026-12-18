@@ -9,6 +9,7 @@ import httpx
 
 from pipeline.artifacts import read_storyboard
 from pipeline.options import add_paid_call_limit
+from schemas import Storyboard
 from toolkit.cache import MediaCache
 from toolkit.definition import ExecutionContext, ToolCall
 from toolkit.media import VOICE_ID, start_media_run
@@ -36,6 +37,24 @@ def generate_run_voice(ctx: ExecutionContext, *, runtime: ToolRuntime, snapshot:
     return all_succeeded
 
 
+def generate_voice_only(run_dir: Path, *, no_cache: bool = False, paid_call_limit: int | None = None,
+                        sync_voice: bool = False, resubmit_unknown: bool = False,
+                        storyboard: Storyboard | None = None) -> bool:
+    """供配音 CLI 和知识动画共用，复用工具治理、缓存与任务台账。"""
+    if storyboard is None:
+        storyboard = read_storyboard(run_dir)
+    runtime, snapshot = start_media_run(run_dir, paid_call_limit=paid_call_limit)
+    with httpx.Client(timeout=httpx.Timeout(90.0, connect=10.0)) as client:
+        tool = MiniMaxTTSTool.from_env(client=client)
+        ctx = ExecutionContext(
+            run_id=run_dir.resolve().name, run_dir=run_dir, storyboard=storyboard, voice_client=tool,
+            media_cache=None if no_cache else MediaCache(),
+            async_voice=not sync_voice, resubmit_unknown=resubmit_unknown,
+            voice_progress=print_voice_progress,
+        )
+        return generate_run_voice(ctx, runtime=runtime, snapshot=snapshot)
+
+
 def add_voice_options(parser: argparse.ArgumentParser) -> None:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--sync-voice", action="store_true", help="在没有异步任务台账的运行中使用同步配音")
@@ -58,33 +77,19 @@ def main(argv: list[str] | None = None) -> int:
         storyboard = read_storyboard(args.run_dir)
     except (OSError, ValueError) as exc:
         parser.error(f"无法读取分镜（{type(exc).__name__}）")
-
     try:
-        runtime, snapshot = start_media_run(args.run_dir, paid_call_limit=args.paid_call_limit)
+        succeeded = generate_voice_only(args.run_dir, no_cache=args.no_cache, paid_call_limit=args.paid_call_limit,
+                                        sync_voice=args.sync_voice, resubmit_unknown=args.resubmit_unknown,
+                                        storyboard=storyboard)
+    except TTSToolError as exc:
+        print(f"MiniMax 配置失败（{exc.code}），请检查 MINIMAX_API_KEY 和 MINIMAX_BASE_URL", file=sys.stderr)
+        return 2
     except (OSError, RunPathError, ToolSnapshotError) as exc:
         print(f"配音失败：{exc}", file=sys.stderr)
         return 1
-
-    with httpx.Client(timeout=httpx.Timeout(90.0, connect=10.0)) as client:
-        try:
-            tool = MiniMaxTTSTool.from_env(client=client)
-        except TTSToolError as exc:
-            print(f"MiniMax 配置失败（{exc.code}），请检查 MINIMAX_API_KEY 和 MINIMAX_BASE_URL", file=sys.stderr)
-            return 2
-        ctx = ExecutionContext(
-            run_id=args.run_dir.resolve().name, run_dir=args.run_dir, storyboard=storyboard, voice_client=tool,
-            media_cache=None if args.no_cache else MediaCache(),
-            async_voice=not args.sync_voice, resubmit_unknown=args.resubmit_unknown,
-            voice_progress=print_voice_progress,
-        )
-        try:
-            succeeded = generate_run_voice(ctx, runtime=runtime, snapshot=snapshot)
-        except (OSError, RunPathError) as exc:
-            print(f"配音失败：{exc}", file=sys.stderr)
-            return 1
-        except KeyboardInterrupt:
-            print("配音已中断，重开同一命令可恢复查询。", file=sys.stderr)
-            return 130
+    except KeyboardInterrupt:
+        print("配音已中断，重开同一命令可恢复查询。", file=sys.stderr)
+        return 130
 
     record = "voice.json" if succeeded or args.sync_voice else "voice_tasks.json"
     print(f"{'配音完成' if succeeded else '部分或全部镜头配音失败'}，记录见 {args.run_dir / record}")

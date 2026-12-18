@@ -57,6 +57,7 @@ def run_storyboard(
     max_seconds: float = DEFAULT_MAX_SECONDS,
     clock: Callable[[], float] = monotonic,
     run_dir: Path | None = None,
+    prompt_version: Literal["v3", "animation-v1"] = "v3",
 ) -> StoryboardRun:
     """生成一次分镜并写入与 CLI 一致的运行产物。"""
     if not isfinite(max_seconds) or max_seconds <= 0:
@@ -76,6 +77,7 @@ def run_storyboard(
             model = ModelGateway("storyboard", thinking=thinking)
             run = _generate_and_write(
                 topic, target_seconds, model, run_dir, events, started_at, started, clock, max_seconds=max_seconds,
+                prompt_version=prompt_version,
             )
         except BaseException as exc:
             try:
@@ -111,6 +113,7 @@ def _generate_and_write(
     clock: Callable[[], float],
     *,
     max_seconds: float,
+    prompt_version: Literal["v3", "animation-v1"] = "v3",
 ) -> StoryboardRun:
     deadline = started + max_seconds
     round_durations: list[float] = []
@@ -150,6 +153,7 @@ def _generate_and_write(
     try:
         result = generate_storyboard_with_attempts(
             topic, target_seconds, timed_call, on_round_start=record_round_start, on_round_end=record_round_end,
+            prompt_version=prompt_version,
         )
     except (StoryboardGenerationError, StoryboardModelCallError) as exc:
         if isinstance(exc, StoryboardModelCallError):

@@ -14,7 +14,22 @@ COPY requirements.txt requirements-asr.txt requirements-retrieval.txt requiremen
 ARG PIP_INDEX_URL
 RUN python -m pip install --no-cache-dir -r requirements-service.txt -r requirements-retrieval.txt
 
-COPY . .
+COPY requirements-render.txt ./
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
+RUN python -m pip install --no-cache-dir -r requirements-render.txt \
+    && python -m playwright install --with-deps --only-shell chromium \
+    && chmod -R a+rX /opt/playwright \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG APP_UID=1000
+ARG APP_GID=1000
+RUN if ! getent group "${APP_GID}" >/dev/null; then groupadd --gid "${APP_GID}" app; fi \
+    && useradd --uid "${APP_UID}" --gid "${APP_GID}" --create-home app
+COPY --chown=app . .
+RUN mkdir -p /app/runs /app/cache /app/memory/channels \
+    && chown app:"${APP_GID}" /app/runs /app/cache /app/memory/channels
+ENV HOME=/home/app
+USER app
 
 EXPOSE 8763
 CMD ["uvicorn", "service.app:app", "--host", "0.0.0.0", "--port", "8763"]

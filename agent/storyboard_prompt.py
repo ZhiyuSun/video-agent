@@ -31,7 +31,7 @@ class RenderedStoryboardPrompt:
 
 
 def render_storyboard_prompt(
-    topic: str, target_seconds: int, *, version: Literal["v1", "v2", "v3"] = "v3",
+    topic: str, target_seconds: int, *, version: Literal["v1", "v2", "v3", "animation-v1"] = "v3",
 ) -> RenderedStoryboardPrompt:
     """用版本化模板生成系统消息、用户消息及其 SHA-256 指纹。"""
     if not schemas.is_valid_target_seconds(target_seconds):
@@ -49,6 +49,7 @@ def render_storyboard_prompt(
     rendered = template.make_module({
         "topic": topic,
         "max_diagram_shots": schemas.MAX_DIAGRAM_SHOTS,
+        "max_animation_lines": schemas.MAX_ANIMATION_LINES,
         "target_seconds": target_seconds,
         "total_max_chars": schemas.max_narration_chars(target_seconds),
         "block_seconds": block_seconds,

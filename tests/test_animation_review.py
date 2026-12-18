@@ -58,7 +58,7 @@ class AnimationReviewTest(unittest.TestCase):
                 with span("test", run_dir=run):
                     directory, body = _review_loop(
                         renderer=FFmpeg(run), scratch=scratch, model=Mock(), reviewer=Mock(),
-                        messages=[], rows=[], storyboard={"lines": []}, duration=Decimal(1), frame_count=30,
+                        messages=[], rows=[], storyboard={"lines": []}, duration=Decimal(1),
                     )
                 self.assertEqual((directory.name, body), ("r2", "two"))
                 self.assertEqual(review.call_count, 3)

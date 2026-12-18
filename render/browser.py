@@ -28,6 +28,13 @@ class AnimationRejected(FFmpegError):
     """生成代码失败，可将简短原因反馈给模型。"""
 
 
+def chromium_sandbox_enabled() -> bool:
+    value = os.environ.get("ANIMATION_CHROMIUM_SANDBOX", "1")
+    if value not in {"0", "1"}:
+        raise FFmpegError("ANIMATION_CHROMIUM_SANDBOX 必须为 0 或 1")
+    return value == "1"
+
+
 def parse_body(raw: str) -> str:
     source = raw.strip()
     fenced = re.fullmatch(r"```(?:javascript|js)?[ \t]*\n(.*?)\n```", source, flags=re.DOTALL)
@@ -81,8 +88,9 @@ def animation_page(body: str, lines: list[dict]) -> Iterator[AnimationPage]:
              "main svg {display:block} svg text:not([fill]) {fill:var(--ink)}</style>")
     with sync_playwright() as playwright:
         try:
-            browser = playwright.chromium.launch(chromium_sandbox=True, args=["--disable-partial-raster"],
-                                                 env={"PATH": os.defpath})
+            browser = playwright.chromium.launch(chromium_sandbox=chromium_sandbox_enabled(),
+                                                 args=["--disable-partial-raster"],
+                                                 env={"PATH": os.defpath, "HOME": str(Path.home())})
         except Error as exc:
             raise FFmpegError(f"无法启动隔离的 Chromium：{str(exc).splitlines()[0]}") from exc
         try:
