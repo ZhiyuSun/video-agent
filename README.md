@@ -44,6 +44,7 @@ docker compose up -d
 `memory/channels/`。更新代码后，用 `docker compose up -d --build` 重建镜像。
 构建环境访问 PyPI 较慢时，可先运行
 `docker compose build --build-arg PIP_INDEX_URL=https://mirrors.cloud.tencent.com/pypi/simple/`。
+Chromium 官方 CDN 下载缓慢时，构建可通过 `--build-arg PLAYWRIGHT_DOWNLOAD_HOST=<镜像地址>` 指定可访问的 Playwright 下载镜像，仍由同一版本的 Playwright 安装所需浏览器。
 如果部署机已预置 Whisper 权重且无法访问 Hugging Face，可在 `.env` 中设置
 `HF_HUB_OFFLINE=1`，让服务直接使用本地缓存。
 

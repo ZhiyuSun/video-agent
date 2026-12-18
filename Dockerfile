@@ -16,6 +16,7 @@ RUN python -m pip install --no-cache-dir -r requirements-service.txt -r requirem
 
 COPY requirements-render.txt ./
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright
+ARG PLAYWRIGHT_DOWNLOAD_HOST
 RUN python -m pip install --no-cache-dir -r requirements-render.txt \
     && python -m playwright install --with-deps --only-shell chromium \
     && chmod -R a+rX /opt/playwright \
