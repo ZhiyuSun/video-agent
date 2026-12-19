@@ -12,7 +12,7 @@
 
 完整成片（22 秒，带配音和字幕）：[knowledge-animation.mp4](docs/examples/knowledge-animation-review/knowledge-animation.mp4)，审片记录：[animation-review.json](docs/examples/knowledge-animation-review/animation-review.json)。
 
-画面不再逐镜出图，而是让模型写一个纯函数 `render(t)`：规划层按每条视频的题材生成配色、字体类型和视觉风格，宿主校验并固定本片主题，代码、审片和最终渲染共用。主题及 SHA-256 保存在 `animation-storyboard.json` 和 Trace 中。流程是配音时间轴 → 主题与逐句分镜 → 函数体 → 离线沙箱校验 → 只看图的独立审片 → 带时间点的问题返工（最多 3 轮）→ 取最高分版本合成。已有配音的 run 上运行：
+画面不再逐镜出图，而是让模型写一个纯函数 `render(t)`：规划层按每条视频的题材生成配色、字体类型和视觉风格，宿主校验并固定本片主题，代码、审片和最终渲染共用。主题及 SHA-256 保存在 `animation-storyboard.json` 和 Trace 中。流程是配音时间轴 → 主题与逐句分镜 → 函数体 → 离线沙箱校验 → 只看图的独立审片 → 决策 Agent 选择改代码、改分镜或接受版本（最多 3 次修改）→ 合成选定版本。已有配音的 run 上运行：
 
 ```bash
 python -m render.animation runs/<run_id> --lines 4 --thinking disabled
@@ -360,7 +360,7 @@ python -m render.animation runs/<run_id> --thinking disabled
 
 输出 `knowledge-animation.mp4`。可用 `--lines N` 只制作前 N 句。全片模式按镜头规划时长和实际配音时长取较大值补静音，`timeline.json` 保存真实句级时间及场景结束时间，`animation-storyboard.json` 保存逐句分镜，`trace.jsonl` 保存 Skill、模型调用和校验记录。旧的一句一文件配音使用 MP3 的实测时长。单个配音文件有多句时，入口需要该文件的句级时间戳。
 
-动画通过代码校验后自动审片。需配置支持图像输入的模型路由（`LLM_SUPPORTS_VISION=1`），可用 `LLM_ANIMATION_REVIEW_MODEL` 指定同一 API 下专门的视觉审片模型。审片请求使用独立上下文，不包含代码和上轮分数。审片包保存在 `review/r<轮次>/`，结果写入 `animation-review.json`。四项均达到 7 分即通过，最多审三版（初版及两次质量返工），未达标时选择总分最高的已审版本，同分保留较早版本。
+动画通过代码校验后自动审片。需配置支持图像输入的模型路由（`LLM_SUPPORTS_VISION=1`），可用 `LLM_ANIMATION_REVIEW_MODEL` 指定同一 API 下专门的视觉审片模型。审片请求使用独立上下文，不包含代码和上轮分数。审片包保存在 `review/r<轮次>/`，结果写入 `animation-review.json`。四项均达到 7 分时由宿主直接接受。其余情况由决策模型依据分数、问题、动作历史及预算选择 `revise_code`、`revise_storyboard` 或 `accept`，工具经 `ToolRuntime.invoke` 执行。最多 3 次修改（加上初版最多 4 版），同一动作对同一句最多执行两次；耗尽预算或连续两次出错时，宿主选总分最高的已审版本，同分保留较早版本。每版分镜与代码分别保存，`animation-review.json` 中的 `decisions` 和 `trace.jsonl` 可追溯每次决策。
 
 每镜时长取分镜秒数和本地 MP3 时长的较大值，再向上对齐到 25 fps 的整帧。
 普通镜头按镜号轮换推近、拉远、左移和右移。示意图保留边缘余量，只做轻微推近。
