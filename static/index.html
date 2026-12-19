@@ -3,80 +3,195 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
-  <title>视频切片与主题成片</title>
+  <meta name="color-scheme" content="light">
+  <title>Video Agent · 视频创作工作台</title>
   <style>
-    :root { font-family: "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif; color: #edf0fb; background: #121421; }
+    :root {
+      font-family: "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
+      color: #26312e; background: #f3f5f1;
+      --ink: #26312e; --muted: #64716b; --line: #dce2da;
+      --accent: #23634f; --accent-light: #e7f1e9; --danger: #a52e37;
+    }
     * { box-sizing: border-box; }
-    body { margin: 0; min-height: 100vh; background: radial-gradient(ellipse at 15% 0%, #282846, transparent 50%); }
-    main { width: min(100% - 32px, 800px); margin: 0 auto; padding: 56px 0; }
-    h1 { font-size: clamp(30px, 6vw, 44px); letter-spacing: -.04em; margin: 0 0 8px; }
-    p { color: #b4bbd2; line-height: 1.6; }
-    .panel { border: 1px solid #383d56; background: #1c2032; border-radius: 18px; padding: clamp(18px, 4vw, 30px); margin-top: 26px; }
-    label { display: block; font-weight: 600; }
-    input[type=file], input[type=password], input[type=number], textarea, select { width: 100%; margin: 9px 0 20px; border-radius: 9px; padding: 12px; color: inherit; background: #15192a; border: 1px solid #4b5272; font: inherit; }
-    textarea { min-height: 84px; resize: vertical; }
-    input[type=file]::file-selector-button { margin-right: 12px; border: 0; border-radius: 5px; padding: 6px 10px; color: #eaeaff; background: #353950; font: inherit; cursor: pointer; }
-    .confirmation { display: flex; align-items: center; gap: 8px; font-weight: 400; color: #c1c6da; }
-    input[type=checkbox] { accent-color: #a7a0ff; }
-    button { display: inline-block; padding: 12px 20px; margin-top: 20px; border: 0; border-radius: 8px; background: #aaa2ff; color: #15142a; font: inherit; font-weight: 750; cursor: pointer; }
-    button:disabled { opacity: .58; cursor: wait; }
-    :focus-visible { outline: 2px solid #bbb5ff; outline-offset: 3px; }
-    h2 { margin: 0 0 12px; font-size: 21px; }
-    #message { margin: 13px 0 0; min-height: 0; color: #ffc1bc; }
+    body { margin: 0; min-height: 100vh; }
+    header { background: #fbfcf9; border-bottom: 1px solid var(--line); }
+    .topbar { width: min(100% - 48px, 1240px); height: 68px; margin: 0 auto; display: flex; align-items: center; }
+    .brand { display: flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 750; letter-spacing: -.035em; }
+    .brand-mark { width: 32px; height: 32px; border-radius: 9px; background: var(--accent); display: grid; place-items: center; }
+    .brand-mark::after { content: ""; border-left: 10px solid #fff; border-top: 7px solid transparent; border-bottom: 7px solid transparent; margin-left: 2px; }
+    main { width: min(100% - 48px, 1240px); margin: 0 auto; padding: 39px 0 60px; }
+    .intro { margin: 0 0 28px; }
+    h1 { font-size: clamp(28px, 4vw, 37px); letter-spacing: -.045em; line-height: 1.2; margin: 0 0 8px; font-weight: 750; }
+    p { margin: 0; color: var(--muted); line-height: 1.6; font-size: 14px; }
+    .workspace { display: grid; grid-template-columns: minmax(300px, 400px) minmax(0, 1fr); align-items: start; gap: 24px; }
+    .output { min-width: 0; display: grid; gap: 20px; }
+    .panel { min-width: 0; border: 1px solid var(--line); background: #fff; border-radius: 17px; padding: 24px; box-shadow: 0 4px 18px #28402d05; }
+    .panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 22px; }
+    h2 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -.025em; }
+    .field { margin: 21px 0 0; }
+    label, legend { display: block; font-size: 14px; font-weight: 650; }
+    fieldset { margin: 0; border: 0; padding: 0; min-width: 0; }
+    legend { margin-bottom: 10px; }
+    .mode-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
+    .mode-option { position: relative; display: grid; place-content: center; justify-items: center; gap: 9px; padding: 12px 3px; border: 1px solid var(--line); border-radius: 11px; min-height: 80px; font-size: 12px; text-align: center; cursor: pointer; transition: border-color .15s, background-color .15s; }
+    .mode-option:hover { background: #f7f9f6; border-color: #a6b6aa; }
+    .mode-option:has(input:checked) { color: var(--accent); border-color: var(--accent); background: var(--accent-light); box-shadow: inset 0 0 0 1px var(--accent); }
+    .mode-option:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .mode-option input { position: absolute; inset: 0; margin: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
+    .mode-icon { display: grid; place-items: center; width: 23px; height: 23px; font-size: 21px; line-height: 1; font-weight: 500; }
+    .field-label { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+    .field-meta, .hint { font-size: 12px; font-weight: 400; color: var(--muted); }
+    .hint { margin-top: 7px; }
+    input[type=password], input[type=number], textarea {
+      display: block; width: 100%; margin-top: 9px; border-radius: 9px; padding: 11px 13px;
+      color: var(--ink); background: #f9faf8; border: 1px solid #d5ddd4; font: inherit; font-size: 14px;
+    }
+    textarea { min-height: 104px; resize: vertical; line-height: 1.6; }
+    input::placeholder, textarea::placeholder { color: #8c9790; }
+    input[type=password]:focus, input[type=number]:focus, textarea:focus { background: #fff; border-color: var(--accent); }
+    .file-box { position: relative; display: grid; justify-items: center; gap: 7px; padding: 24px 12px; margin-top: 9px; border: 1px dashed #a9b8ab; border-radius: 12px; background: #f6f9f5; text-align: center; cursor: pointer; }
+    .file-box:hover, .file-box:focus-within { border-color: var(--accent); background: var(--accent-light); }
+    .file-box input { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
+    .file-icon { border: 1px solid #b9cbbd; border-radius: 9px; width: 38px; height: 38px; color: var(--accent); display: grid; place-items: center; font-size: 23px; }
+    #file-name { display: block; max-width: 100%; font-size: 14px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .confirmation { display: flex; align-items: center; gap: 8px; margin-top: 14px; font-weight: 500; color: var(--muted); font-size: 13px; cursor: pointer; }
+    input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
+    button { display: inline-flex; align-items: center; justify-content: center; padding: 11px 16px; border: 1px solid transparent; border-radius: 9px; font: inherit; font-size: 14px; font-weight: 650; cursor: pointer; }
+    button:disabled { opacity: .55; cursor: wait; }
+    #submit { display: flex; width: 100%; color: white; background: var(--accent); padding: 13px 16px; margin-top: 22px; }
+    #submit:hover:not(:disabled) { background: #194d3e; }
+    #cancel { color: var(--danger); background: #fff; border-color: #ecd3d5; white-space: nowrap; }
+    #cancel:hover:not(:disabled) { background: #fff3f3; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    #message { margin: 12px 0 0; color: var(--danger); font-size: 13px; }
     #message:empty { display: none; }
-    #stage { margin: 0 0 12px; color: #edf0fb; }
-    #connection { margin: 8px 0 0; }
-    #history { display: flex; flex-wrap: wrap; gap: 8px 28px; padding-left: 22px; color: #c1c6da; }
-    progress { width: 100%; height: 9px; accent-color: #a7a0ff; }
-    #clips { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 16px; }
-    article { padding: 14px; border: 1px solid #383d56; border-radius: 10px; background: #15192a; }
-    h3 { margin: 0 0 10px; line-height: 1.45; font-size: 16px; }
-    video { display: block; width: 100%; aspect-ratio: 16/9; background: #090a12; border-radius: 6px; }
-    article a { display: inline-block; margin-top: 12px; color: #c5bfff; }
+    .preview-panel .panel-heading { margin-bottom: 17px; }
+    .status-pill { display: flex; gap: 7px; align-items: center; padding: 5px 10px; border-radius: 20px; background: #eef1ed; color: var(--muted); font-size: 12px; white-space: nowrap; }
+    .status-pill::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+    .status-pill[data-state="running"], .status-pill[data-state="done"] { background: var(--accent-light); color: var(--accent); }
+    .status-pill[data-state="failed"] { background: #fceeed; color: var(--danger); }
+    .status-pill[data-state="cancelled"] { background: #f9f0df; color: #8d672b; }
+    .empty-preview {
+      display: grid; place-items: center; aspect-ratio: 16 / 9; min-height: 190px;
+      text-align: center; color: white; background: radial-gradient(ellipse at 50% 42%, #35433d, #212c29 75%);
+      border-radius: 12px; padding: 24px;
+    }
+    .empty-preview p { color: #bfcac3; font-size: 13px; margin-top: 6px; }
+    .play-mark { width: 62px; height: 62px; border-radius: 50%; border: 1px solid #6e8177; display: grid; place-items: center; margin: 0 auto 16px; background: #ffffff0c; }
+    .play-mark::after { content: ""; margin-left: 4px; border-left: 17px solid #d5e3da; border-top: 11px solid transparent; border-bottom: 11px solid transparent; }
+    .empty-title { font-size: 16px; font-weight: 600; }
+    #clips { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    #clips.single { grid-template-columns: minmax(0, 1fr); }
+    article { min-width: 0; overflow: hidden; border: 1px solid #e3e8e1; border-radius: 11px; background: #f9faf8; }
+    #clips.single article { border: 0; border-radius: 12px; }
+    .clip-info { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 13px; }
+    h3 { font-size: 14px; margin: 0; line-height: 1.45; overflow-wrap: anywhere; }
+    video { display: block; width: 100%; aspect-ratio: 16/9; background: #15221e; }
+    article a { padding: 8px 11px; border: 1px solid #c5d4c9; border-radius: 8px; color: var(--accent); font-size: 12px; font-weight: 650; text-decoration: none; white-space: nowrap; }
+    article a:hover { background: var(--accent-light); }
+    .progress-panel .panel-heading { margin-bottom: 16px; }
+    .stage-row { display: flex; gap: 12px; align-items: baseline; justify-content: space-between; margin-bottom: 11px; }
+    #stage { color: var(--ink); font-weight: 600; }
+    #stage-count { color: var(--muted); font-size: 12px; white-space: nowrap; }
+    progress { display: block; width: 100%; height: 8px; border: 0; border-radius: 6px; appearance: none; accent-color: var(--accent); background: #e6ebe5; overflow: hidden; }
+    progress::-webkit-progress-bar { background: #e6ebe5; }
+    progress::-webkit-progress-value { background: var(--accent); border-radius: 6px; transition: width .25s; }
+    progress::-moz-progress-bar { background: var(--accent); border-radius: 6px; }
+    #connection { margin: 8px 0 0; font-size: 12px; }
+    #connection:empty, #history:empty, #run-ref:empty { display: none; }
+    #history { list-style: none; padding: 0; margin: 17px 0 0; display: flex; flex-wrap: wrap; gap: 7px; }
+    #history li { display: flex; align-items: center; gap: 6px; background: #f0f3ef; color: var(--muted); font-size: 12px; padding: 5px 9px; border: 1px solid transparent; border-radius: 7px; }
+    #history li::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #90a396; }
+    #history li[data-state="complete"]::before { background: #548b6e; }
+    #history li[data-state="running"] { color: var(--accent); background: #f5faf5; border-color: #b8cfbe; }
+    #history li[data-state="running"]::before, #history li[data-state="done"]::before { background: var(--accent); }
+    #history li[data-state="failed"] { color: var(--danger); background: #fceeed; }
+    #history li[data-state="failed"]::before { background: var(--danger); }
+    #run-ref { margin-top: 14px; color: #7d8980; font-size: 11px; overflow-wrap: anywhere; font-family: ui-monospace, monospace; }
     [hidden] { display: none !important; }
+    @media (max-width: 850px) {
+      .workspace { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+      main { padding-top: 28px; }
+    }
+    @media (max-width: 480px) {
+      .topbar, main { width: calc(100% - 28px); }
+      .topbar { height: 58px; }
+      .panel { padding: 17px; border-radius: 13px; }
+      .intro { margin-bottom: 20px; }
+      #clips { grid-template-columns: minmax(0, 1fr); }
+    }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
   </style>
 </head>
 <body>
+<header>
+  <div class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Video Agent</div>
+  </div>
+</header>
 <main>
-  <header>
-    <h1>视频切片与主题成片</h1>
-  </header>
-  <form id="upload" class="panel">
-    <label for="mode">任务类型</label>
-    <select id="mode">
-      <option value="clip">视频切片</option>
-      <option value="video">主题成片</option>
-    </select>
-    <div id="clip-fields">
-      <label for="file">视频文件</label>
-      <input id="file" type="file" accept="video/*,.mkv,.avi,.ts,.flv" aria-describedby="limits" required>
-      <p id="limits" style="margin-top:-12px">最长 30 分钟，最大 1 GB，需包含音轨。</p>
-      <label class="confirmation"><input id="own" type="checkbox"> 我确认这是本人内容</label>
+  <div class="intro">
+    <h1>创作工作台</h1>
+    <p>从长视频发现高光，或将一个想法变成带配音的视频与动画。</p>
+  </div>
+  <div class="workspace">
+    <form id="upload" class="panel">
+      <div class="panel-heading"><h2>新建创作</h2></div>
+      <fieldset id="mode">
+        <legend>创作模式</legend>
+        <div class="mode-options">
+          <label class="mode-option"><input type="radio" name="mode" value="clip" checked><span class="mode-icon" aria-hidden="true">✂</span>视频切片</label>
+          <label class="mode-option"><input type="radio" name="mode" value="video"><span class="mode-icon" aria-hidden="true">▣</span>主题成片</label>
+          <label class="mode-option"><input type="radio" name="mode" value="animation"><span class="mode-icon" aria-hidden="true">◇</span>知识动画</label>
+        </div>
+      </fieldset>
+      <p id="mode-description" class="hint">上传长视频，自动转写、发现高光并生成短片。</p>
+      <div id="clip-fields" class="field">
+        <label for="file">视频文件</label>
+        <label class="file-box">
+          <span class="file-icon" aria-hidden="true">↑</span>
+          <span id="file-name">点击选择视频文件</span>
+          <span class="field-meta">支持 MP4、MOV、MKV 等</span>
+          <input id="file" type="file" accept="video/*,.mkv,.avi,.ts,.flv" aria-label="选择视频文件" aria-describedby="limits" required>
+        </label>
+        <p id="limits" class="hint">最长 30 分钟，最大 1 GB，需包含音轨。</p>
+        <label class="confirmation"><input id="own" type="checkbox"> 我确认这是本人内容</label>
+      </div>
+      <div id="video-fields" hidden>
+        <div class="field">
+          <div class="field-label"><label for="topic">视频主题</label><span id="topic-count" class="field-meta">0 / 200</span></div>
+          <textarea id="topic" maxlength="200" placeholder="例如：为什么冰会浮在水上？" disabled></textarea>
+        </div>
+        <div class="field">
+          <div class="field-label"><label for="seconds">目标时长（秒）</label><span id="duration-range" class="field-meta">15–60 秒</span></div>
+          <input id="seconds" type="number" min="15" max="60" step="1" value="50" disabled>
+        </div>
+      </div>
+      <div class="field">
+        <div class="field-label"><label for="invite">邀请码</label><span class="field-meta">每日 3 次</span></div>
+        <input id="invite" type="password" autocomplete="off" placeholder="输入你的邀请码" required>
+      </div>
+      <button id="submit">开始切片</button>
+      <p id="message" role="alert"></p>
+    </form>
+    <div class="output">
+      <section class="panel preview-panel">
+        <div class="panel-heading"><h2 id="result-title">作品预览</h2><span id="status-pill" class="status-pill" data-state="idle">等待任务</span></div>
+        <div id="empty-preview" class="empty-preview">
+          <div><span class="play-mark" aria-hidden="true"></span><div id="preview-message" class="empty-title">创作完成后，在这里观看</div><p id="preview-hint">支持在线播放与 MP4 下载</p></div>
+        </div>
+        <div id="results" hidden><div id="clips"></div></div>
+      </section>
+      <section id="progress" class="panel progress-panel">
+        <div class="panel-heading"><h2>处理进度</h2><button id="cancel" type="button" hidden>取消任务</button></div>
+        <div class="stage-row"><p id="stage" role="status">尚未提交任务</p><span id="stage-count">0 / 4 阶段</span></div>
+        <progress id="bar" max="4" value="0" aria-label="处理阶段"></progress>
+        <ol id="history" aria-label="已收到的阶段"></ol>
+        <p id="connection" role="status"></p>
+        <p id="run-ref"></p>
+      </section>
     </div>
-    <div id="video-fields" hidden>
-      <label for="topic">视频主题</label>
-      <textarea id="topic" maxlength="200" disabled></textarea>
-      <label for="seconds">目标时长（秒）</label>
-      <input id="seconds" type="number" min="15" max="60" step="1" value="50" disabled>
-    </div>
-    <label for="invite">邀请码</label>
-    <input id="invite" type="password" autocomplete="off" required>
-    <button id="submit">开始切片</button>
-    <p id="message" role="alert"></p>
-  </form>
-  <section id="progress" class="panel" hidden>
-    <h2>处理进度</h2>
-    <p id="stage" role="status"></p>
-    <progress id="bar" max="4" value="0" aria-label="处理阶段"></progress>
-    <ol id="history" aria-label="已收到的阶段"></ol>
-    <p id="connection" role="status"></p>
-    <button id="cancel" type="button" hidden>取消任务</button>
-  </section>
-  <section id="results" class="panel" hidden>
-    <h2 id="result-title">短片</h2>
-    <div id="clips"></div>
-  </section>
+  </div>
 </main>
 <script>
   const form = document.querySelector('#upload');
@@ -97,6 +212,16 @@
   const results = document.querySelector('#results');
   const resultTitle = document.querySelector('#result-title');
   const clips = document.querySelector('#clips');
+  const emptyPreview = document.querySelector('#empty-preview');
+  const previewMessage = document.querySelector('#preview-message');
+  const previewHint = document.querySelector('#preview-hint');
+  const statusPill = document.querySelector('#status-pill');
+  const stageCount = document.querySelector('#stage-count');
+  const runRef = document.querySelector('#run-ref');
+  const modeDescription = document.querySelector('#mode-description');
+  const topicCount = document.querySelector('#topic-count');
+  const durationRange = document.querySelector('#duration-range');
+  const fileName = document.querySelector('#file-name');
   const terminal = new Set(['done', 'failed', 'cancelled']);
   let source;
   let activeRun;
@@ -104,28 +229,65 @@
     queued: ['排队中', 0], transcribing: ['正在转写', 1], highlighting: ['正在寻找高光', 2],
     clipping: ['正在审片和渲染', 3], storyboarding: ['正在生成分镜', 1], images: ['正在出图', 2],
     voice: ['正在配音', 3], rendering: ['正在合成', 4],
+    animation_code: ['正在生成动画代码', 3], review: ['正在审片和返工', 4], render: ['正在渲染成片', 5],
     done: ['已完成'], failed: ['处理失败'], cancelled: ['已取消'],
   };
+  const modes = {
+    clip: {button: '开始切片', description: '上传长视频，自动寻找高光、审片并烧录字幕。', stages: 4},
+    video: {button: '生成视频', description: '输入一个主题，自动生成分镜、配图、配音与成片。', stages: 5},
+    animation: {button: '生成知识动画', description: '输入一个知识点，用代码动画、配音与字幕讲清原理。', stages: 6},
+  };
 
+  function selectedMode() {
+    return mode.querySelector('input:checked').value;
+  }
   function chooseMode() {
-    const isVideo = mode.value === 'video';
+    const kind = selectedMode();
+    const isVideo = kind !== 'clip';
+    const isAnimation = kind === 'animation';
     document.querySelector('#clip-fields').hidden = isVideo;
     document.querySelector('#video-fields').hidden = !isVideo;
     fileInput.disabled = isVideo;
     topic.disabled = seconds.disabled = !isVideo;
     topic.required = seconds.required = isVideo;
-    button.textContent = isVideo ? '生成视频' : '开始切片';
+    seconds.max = isAnimation ? '40' : '60';
+    durationRange.textContent = isAnimation ? '15–40 秒' : '15–60 秒';
+    if (isAnimation && seconds.valueAsNumber > 40) seconds.value = '30';
+    modeDescription.textContent = modes[kind].description;
+    if (!button.disabled) button.textContent = modes[kind].button;
+    if (!activeRun) {
+      bar.max = modes[kind].stages;
+      stageCount.textContent = '0 / ' + bar.max + ' 阶段';
+    }
   }
   mode.addEventListener('change', chooseMode);
+  topic.addEventListener('input', () => { topicCount.textContent = topic.value.length + ' / 200'; });
+  fileInput.addEventListener('change', () => {
+    fileName.textContent = fileInput.files[0]?.name || '点击选择视频文件';
+  });
+
+  function setPreview(title, hint) {
+    previewMessage.textContent = title;
+    previewHint.textContent = hint;
+    emptyPreview.hidden = false;
+    results.hidden = true;
+  }
+
+  function setStatus(state, label) {
+    statusPill.dataset.state = state;
+    statusPill.textContent = label;
+  }
 
   function showClips(runId, items, isVideo) {
     resultTitle.textContent = isVideo ? '主题成片' : '短片';
-    results.hidden = false;
     clips.replaceChildren();
     if (!items.length) {
-      clips.textContent = '这次没有找到通过审片的高光。';
+      setPreview('没有找到通过审片的高光', '可以提交其他视频');
       return;
     }
+    emptyPreview.hidden = true;
+    results.hidden = false;
+    clips.classList.toggle('single', items.length === 1);
     for (const item of items) {
       const url = pathFor(runId) + (isVideo ? '/video' : '/clips/' + encodeURIComponent(item.name));
       const card = document.createElement('article');
@@ -140,7 +302,10 @@
       link.href = url;
       link.download = item.name;
       link.textContent = '下载 MP4';
-      card.append(title, video, link);
+      const info = document.createElement('div');
+      info.className = 'clip-info';
+      info.append(title, link);
+      card.append(video, info);
       clips.append(card);
     }
   }
@@ -155,10 +320,15 @@
       if (!response.ok) throw new Error();
       const data = await response.json();
       if (activeRun !== runId) return;
-      const isVideo = kind === 'video';
-      showClips(runId, isVideo ? [{name: 'final.mp4', title: '成片'}] : data.clips, isVideo);
+      const isVideo = kind === 'video' || kind === 'animation';
+      const title = kind === 'animation' ? '知识动画' : '成片';
+      showClips(runId, isVideo ? [{name: kind === 'animation' ? 'knowledge-animation.mp4' : 'final.mp4', title}] : data.clips, isVideo);
+      if (kind === 'animation') resultTitle.textContent = '知识动画';
     } catch {
-      if (activeRun === runId) connection.textContent = '暂时无法读取成片，刷新页面可重新读取。';
+      if (activeRun === runId) {
+        connection.textContent = '暂时无法读取成片，刷新页面可重新读取。';
+        setPreview('成片暂时无法加载', '刷新页面可以重新读取结果');
+      }
     }
   }
 
@@ -166,14 +336,19 @@
     source?.close();
     activeRun = runId;
     button.disabled = true;
-    results.hidden = true;
+    button.textContent = '处理中…';
+    resultTitle.textContent = '作品预览';
+    setStatus('running', '进行中');
+    setPreview('正在创作', '成片完成后会自动显示');
     progress.hidden = false;
     stage.textContent = '正在连接任务…';
     connection.textContent = '';
     cancel.hidden = true;
     cancel.disabled = false;
     historyList.replaceChildren();
+    runRef.textContent = '任务 ID · ' + runId;
     bar.value = 0;
+    stageCount.textContent = '0 / ' + bar.max + ' 阶段';
     const stream = new EventSource(pathFor(runId) + '/events');
     source = stream;
     let lastSeen = -1;
@@ -182,7 +357,10 @@
       if (source !== stream) return;
       if (stream.readyState === EventSource.CLOSED) {
         connection.textContent = '任务进度不可用。';
+        setStatus('failed', '连接失败');
+        setPreview('任务进度不可用', '刷新页面可尝试重新连接');
         button.disabled = false;
+        chooseMode();
       } else {
         connection.textContent = '连接中断，正在重连…';
       }
@@ -191,13 +369,21 @@
       if (source !== stream) return;
       const data = JSON.parse(event.data);
       if (data.seq <= lastSeen) return;
+      if (lastSeen === -1 && Object.hasOwn(modes, data.kind)) {
+        mode.querySelector('input[value="' + data.kind + '"]').checked = true;
+        chooseMode();
+      }
       lastSeen = data.seq;
       const [label, value] = phases[data.stage];
-      bar.max = data.kind === 'video' ? 5 : 4;
-      if (value !== undefined) bar.value = value;
+      bar.max = data.kind === 'animation' ? 6 : data.kind === 'video' ? 5 : 4;
+      if (value !== undefined) bar.value = data.kind === 'animation' && data.stage === 'voice' ? 2 : value;
       if (data.stage === 'done') bar.value = bar.max;
+      stageCount.textContent = bar.value + ' / ' + bar.max + ' 阶段';
+      const previous = historyList.lastElementChild;
+      if (previous) previous.dataset.state = 'complete';
       const step = document.createElement('li');
       step.textContent = label;
+      step.dataset.state = terminal.has(data.stage) ? data.stage : 'running';
       historyList.append(step);
       stage.textContent = data.error ? label + ' · ' + data.error : label;
       cancel.hidden = terminal.has(data.stage);
@@ -205,7 +391,15 @@
         stream.close();
         connection.textContent = '';
         button.disabled = false;
-        if (data.stage === 'done') showResult(runId, data.kind);
+        chooseMode();
+        setStatus(data.stage, label);
+        if (data.stage === 'done') {
+          setPreview('正在加载成片', '请稍候');
+          showResult(runId, data.kind);
+        } else {
+          setPreview(data.stage === 'cancelled' ? '任务已取消' : '本次创作未完成',
+                     data.stage === 'cancelled' ? '可以提交新的任务' : '详细原因见处理进度');
+        }
       }
     };
   }
@@ -237,7 +431,8 @@
 
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const isVideo = mode.value === 'video';
+    const kind = selectedMode();
+    const isVideo = kind !== 'clip';
     const file = fileInput.files[0];
     message.textContent = '';
     if (!isVideo && !file) return;
@@ -248,7 +443,8 @@
     button.disabled = true;
     button.textContent = isVideo ? '正在提交…' : '正在上传…';
     try {
-      const response = await fetch(isVideo ? '/videos' : '/runs', {
+      const endpoint = kind === 'animation' ? '/animations' : isVideo ? '/videos' : '/runs';
+      const response = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': isVideo ? 'application/json' : 'application/octet-stream',

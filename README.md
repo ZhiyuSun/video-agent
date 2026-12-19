@@ -12,7 +12,7 @@
 
 完整成片（22 秒，带配音和字幕）：[knowledge-animation.mp4](docs/examples/knowledge-animation-review/knowledge-animation.mp4)，审片记录：[animation-review.json](docs/examples/knowledge-animation-review/animation-review.json)。
 
-画面不再逐镜出图，而是让模型写一个纯函数 `render(t)`：配色、字体和模板由宿主固定，模型只决定每句话画面怎么动，所以全片风格一致。流程是配音时间轴 → 逐句分镜 → 函数体 → 离线沙箱校验 → 只看图的独立审片 → 带时间点的问题返工（最多 3 轮）→ 取最高分版本合成。已有配音的 run 上运行：
+画面不再逐镜出图，而是让模型写一个纯函数 `render(t)`：规划层按每条视频的题材生成配色、字体类型和视觉风格，宿主校验并固定本片主题，代码、审片和最终渲染共用。主题及 SHA-256 保存在 `animation-storyboard.json` 和 Trace 中。流程是配音时间轴 → 主题与逐句分镜 → 函数体 → 离线沙箱校验 → 只看图的独立审片 → 带时间点的问题返工（最多 3 轮）→ 取最高分版本合成。已有配音的 run 上运行：
 
 ```bash
 python -m render.animation runs/<run_id> --lines 4 --thinking disabled
@@ -31,6 +31,7 @@ python -m render.animation runs/<run_id> --lines 4 --thinking disabled
 准备好 Docker 和 Compose。复制模板后，先填写 `.env` 里的 `LLM_*` 主路由配置和
 `CLIP_INVITE_CODES`，再启动服务。主题成片还需要对应站点的 `MINIMAX_API_KEY` 和
 `MINIMAX_BASE_URL`。
+知识动画还需要在 `.env` 中设置 `LLM_SUPPORTS_VISION=1`。
 
 ```bash
 git clone https://github.com/ZhiyuSun/video-agent.git && cd video-agent
@@ -43,8 +44,16 @@ docker compose up -d
 `memory/channels/`。更新代码后，用 `docker compose up -d --build` 重建镜像。
 构建环境访问 PyPI 较慢时，可先运行
 `docker compose build --build-arg PIP_INDEX_URL=https://mirrors.cloud.tencent.com/pypi/simple/`。
+Chromium 官方 CDN 下载缓慢时，构建可通过 `--build-arg PLAYWRIGHT_DOWNLOAD_HOST=<镜像地址>` 指定可访问的 Playwright 下载镜像，仍由同一版本的 Playwright 安装所需浏览器。
 如果部署机已预置 Whisper 权重且无法访问 Hugging Face，可在 `.env` 中设置
 `HF_HUB_OFFLINE=1`，让服务直接使用本地缓存。
+
+镜像内 Chrome 和服务使用非 root 用户运行。首次部署前确保三个挂载目录可由该用户读写；
+默认 UID/GID 为 1000，macOS 或不同 UID 的 Linux 用户请在 `.env` 设置 `APP_UID`、`APP_GID`
+为本机 `id -u`、`id -g`，再构建镜像。旧版由 root 写入的文件也需要调整为该用户可读写。
+动画默认 `ANIMATION_CHROMIUM_SANDBOX=1`，启动失败会明确报错。若容器环境无法开启 Chromium
+原生沙箱，可在确认后显式设置 `ANIMATION_CHROMIUM_SANDBOX=0` 并重建容器；此时依靠
+独立 Worker、CSP、断网、SVG 白名单及单帧超时约束，隔离能力低于开启 Chromium 沙箱的情况。
 
 主题成片使用同一个镜像。把第一条命令打印的 `storyboard.json` 所在目录传给第二条命令。
 
@@ -56,6 +65,15 @@ docker compose run --rm app python -m pipeline.video runs/<id>
 生成的 `final.mp4` 在宿主机的对应 run 目录。网页使用单进程服务，同一个 `runs/` 目录只允许
 一个服务进程，部署时保持单副本。端口只绑定本机，已有反向代理可继续转发到
 `127.0.0.1:8763`。Compose 停止容器默认给 10 秒退出时间，未完成的任务会在下次启动时标记失败。
+
+网页选择「知识动画」即可提交 15–40 秒的主题，也可用同一个镜像运行：
+
+```bash
+docker compose run --rm app python -m pipeline.animation "杠杆为什么能省力？" --seconds 30 --sync-voice
+```
+
+知识动画共享邀请码配额和串行 worker。阶段为分镜、配音、代码生成、审片、渲染；只配音，
+全片最多八句，所有候选均只抽帧校验和审片，选定版本后只全量渲染一次。
 
 ## 长视频转写
 
@@ -334,13 +352,13 @@ python -m render.preview runs/<run_id> --shot 4 --title "水结冰，密度为�
 
 输出 `html-preview.mp4`。画面按 30 fps 从 `render/scene.html` 取样，字幕优先用已保存的句级时间戳，缺少时间戳时沿用按配音时长分配的逻辑。
 
-已有 `voice.json` 和配音文件时，可让模型为前 3–4 句写代码动画。在配置好 LLM 环境变量后运行：
+已有 `voice.json` 和配音文件时，可让模型为完整旁白（最多八句）写代码动画。在配置好 LLM 环境变量后运行：
 
 ```bash
-python -m render.animation runs/<run_id> --lines 4 --thinking disabled
+python -m render.animation runs/<run_id> --thinking disabled
 ```
 
-输出 `knowledge-animation.mp4`。`timeline.json` 保存配音时间轴，`animation-storyboard.json` 保存逐句分镜，`trace.jsonl` 保存 Skill、模型调用和校验记录。旧的一句一文件配音使用 MP3 的实测时长。单个配音文件有多句时，入口需要该文件的句级时间戳。
+输出 `knowledge-animation.mp4`。可用 `--lines N` 只制作前 N 句。全片模式按镜头规划时长和实际配音时长取较大值补静音，`timeline.json` 保存真实句级时间及场景结束时间，`animation-storyboard.json` 保存逐句分镜，`trace.jsonl` 保存 Skill、模型调用和校验记录。旧的一句一文件配音使用 MP3 的实测时长。单个配音文件有多句时，入口需要该文件的句级时间戳。
 
 动画通过代码校验后自动审片。需配置支持图像输入的模型路由（`LLM_SUPPORTS_VISION=1`），可用 `LLM_ANIMATION_REVIEW_MODEL` 指定同一 API 下专门的视觉审片模型。审片请求使用独立上下文，不包含代码和上轮分数。审片包保存在 `review/r<轮次>/`，结果写入 `animation-review.json`。四项均达到 7 分即通过，最多审三版（初版及两次质量返工），未达标时选择总分最高的已审版本，同分保留较早版本。
 

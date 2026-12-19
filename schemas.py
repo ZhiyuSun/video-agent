@@ -1,6 +1,7 @@
 """分镜的数据结构和校验规则。"""
 
 from decimal import Decimal
+import re
 from typing import Annotated, Literal
 
 from pydantic import (
@@ -20,6 +21,12 @@ CharacterName = Annotated[str, StringConstraints(strict=True, strip_whitespace=T
 # 旧 run 中 12 段去重配音的实测中位数为 3.47 字/秒，含标点。
 MAX_NARRATION_RATE = Decimal("3.4")
 MAX_DIAGRAM_SHOTS = 2
+MAX_ANIMATION_LINES = 8
+_SENTENCE_END = re.compile(r"(?<=[。！？；!?;])(?![。！？；!?;])")
+
+
+def narration_sentences(text: str) -> list[str]:
+    return [part.strip() for part in _SENTENCE_END.split(text) if part.strip()]
 
 
 def is_valid_target_seconds(target_seconds: object) -> bool:

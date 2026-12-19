@@ -2,9 +2,10 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Literal
 
 from llm_types import ModelCall, ModelCallError
-from schemas import Storyboard, is_valid_target_seconds
+from schemas import MAX_ANIMATION_LINES, Storyboard, is_valid_target_seconds, narration_sentences
 
 from .repair import build_repair_message
 from .storyboard_prompt import RenderedStoryboardPrompt, render_storyboard_prompt
@@ -72,6 +73,7 @@ def generate_storyboard_with_attempts(
     *,
     on_round_start: Callable[[int], None] = ignore_round,
     on_round_end: Callable[[int, RoundResult], None] = ignore_round,
+    prompt_version: Literal["v3", "animation-v1"] = "v3",
 ) -> StoryboardGenerationResult:
     """生成分镜，并通过回调报告每轮开始和已知结果。max_repairs 只计修复轮。"""
     if not is_valid_target_seconds(target_seconds):
@@ -79,10 +81,22 @@ def generate_storyboard_with_attempts(
     if type(max_repairs) is not int or max_repairs < 0:
         raise ValueError("max_repairs 必须是非负整数")
 
-    prompt = render_storyboard_prompt(topic, target_seconds)
+    prompt = render_storyboard_prompt(topic, target_seconds, version=prompt_version)
 
     def validate(raw: str) -> tuple[Storyboard | None, list[ValidationIssue]]:
         result = validate_storyboard(raw, target_seconds)
+        if prompt_version == "animation-v1" and result.storyboard is not None:
+            shots = result.storyboard.shots
+            issues: list[ValidationIssue] = []
+            if len(shots) > MAX_ANIMATION_LINES:
+                issues.append({"path": "shots", "code": "too_many_animation_lines",
+                               "message": f"知识动画最多 {MAX_ANIMATION_LINES} 句，请合并镜头"})
+            for index, shot in enumerate(shots):
+                if len(narration_sentences(shot.narration)) != 1:
+                    issues.append({"path": f"shots.{index}.narration", "code": "multiple_sentences",
+                                   "message": "动画每镜只有一句旁白，请合并为一句"})
+            if issues:
+                return None, issues
         return result.storyboard, result.issues
 
     try:

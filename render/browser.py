@@ -13,6 +13,7 @@ from pathlib import Path
 from PIL import Image
 
 from render.preview import FPS, TEMPLATE
+from render.theme import AnimationTheme
 from tools.ffmpeg import HEIGHT, WIDTH, FFmpegError
 
 _HOST = Path(__file__).with_name("animation_host.js")
@@ -28,6 +29,13 @@ class AnimationRejected(FFmpegError):
     """生成代码失败，可将简短原因反馈给模型。"""
 
 
+def chromium_sandbox_enabled() -> bool:
+    value = os.environ.get("ANIMATION_CHROMIUM_SANDBOX", "1")
+    if value not in {"0", "1"}:
+        raise FFmpegError("ANIMATION_CHROMIUM_SANDBOX 必须为 0 或 1")
+    return value == "1"
+
+
 def parse_body(raw: str) -> str:
     source = raw.strip()
     fenced = re.fullmatch(r"```(?:javascript|js)?[ \t]*\n(.*?)\n```", source, flags=re.DOTALL)
@@ -35,8 +43,6 @@ def parse_body(raw: str) -> str:
         source = fenced[1].strip()
     if not source or len(source) > 16000:
         raise AnimationRejected("函数体必须非空且最多 16000 字符")
-    if re.match(r"function\s+render\s*\(", source):
-        raise AnimationRejected("只返回 render(t) 的函数体，不要包含外层 function 声明")
     blocked = list(dict.fromkeys(_BLOCKED.findall(source)))
     if blocked:
         raise AnimationRejected("出现禁用标记：" + "、".join(blocked))
@@ -65,7 +71,7 @@ class AnimationPage:
 
 
 @contextmanager
-def animation_page(body: str, lines: list[dict]) -> Iterator[AnimationPage]:
+def animation_page(body: str, lines: list[dict], *, theme: AnimationTheme | None = None) -> Iterator[AnimationPage]:
     try:
         from playwright.sync_api import Error, sync_playwright
     except ModuleNotFoundError as exc:
@@ -81,8 +87,9 @@ def animation_page(body: str, lines: list[dict]) -> Iterator[AnimationPage]:
              "main svg {display:block} svg text:not([fill]) {fill:var(--ink)}</style>")
     with sync_playwright() as playwright:
         try:
-            browser = playwright.chromium.launch(chromium_sandbox=True, args=["--disable-partial-raster"],
-                                                 env={"PATH": os.defpath})
+            browser = playwright.chromium.launch(chromium_sandbox=chromium_sandbox_enabled(),
+                                                 args=["--disable-partial-raster"],
+                                                 env={"PATH": os.defpath, "HOME": str(Path.home())})
         except Error as exc:
             raise FFmpegError(f"无法启动隔离的 Chromium：{str(exc).splitlines()[0]}") from exc
         try:
@@ -98,8 +105,10 @@ def animation_page(body: str, lines: list[dict]) -> Iterator[AnimationPage]:
             page = context.new_page()
             page.on("pageerror", lambda error: problems.append(str(error)))
             page.set_content(html + style)
+            page.evaluate(_HOST.read_text(encoding="utf-8"), {
+                "body": body, "lines": lines, "theme": theme.model_dump(exclude_none=True) if theme else None,
+            })
             page.evaluate("() => document.fonts.ready.then(() => true)")
-            page.evaluate(_HOST.read_text(encoding="utf-8"), {"body": body, "lines": lines})
             yield AnimationPage(page, Error, problems)
         finally:
             browser.close()

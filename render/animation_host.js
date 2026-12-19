@@ -1,10 +1,24 @@
 (source) => {
   const lines = Object.freeze(source.lines.map(Object.freeze));
   Object.defineProperty(window, "L", { value: lines });
+  // 没有主题的旧产物沿用 scene.html 的历史配色；新产物由宿主应用已校验的全片主题。
+  const palette = source.theme?.colors ?? theme.colors;
+  const literalColors = new Set(Object.values(palette).map(value => value.toLowerCase()));
+  if (source.theme) {
+    const fonts = {
+      sans: '"PingFang SC", "Noto Sans CJK SC", "Hiragino Sans GB", sans-serif',
+      serif: '"Songti SC", "Noto Serif CJK SC", "STSong", serif',
+    };
+    for (const [name, value] of Object.entries(palette)) {
+      document.documentElement.style.setProperty("--" + name, value);
+    }
+    document.documentElement.style.setProperty("--font", fonts[source.theme.font]);
+  }
   const markup = document.querySelector("main");
   const ns = "http://www.w3.org/2000/svg";
   const stage = document.createElementNS(ns, "svg");
   stage.setAttribute("viewBox", "0 0 1088 536");
+  if (source.theme) stage.setAttribute("fill", "var(--ink)");
   stage.style.height = "100%";
   markup.replaceChildren(stage);
 
@@ -12,7 +26,12 @@
   const attributes = new Set(("x y x1 y1 x2 y2 cx cy r rx ry width height d points transform opacity " +
     "fill stroke stroke-width stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin fill-opacity stroke-opacity " +
     "text-anchor dominant-baseline class").split(" "));
-  const colors = /^(none|currentColor|var\(--(paper|ink|guide|fill|line|accent|muted)\))$/;
+  function allowedColor(value) {
+    const lower = value.toLowerCase();
+    const role = /^var\(--([a-z][a-z0-9]*)\)$/.exec(value);
+    return lower === "none" || lower === "currentcolor" || literalColors.has(lower) ||
+      (role !== null && Object.hasOwn(palette, role[1]));
+  }
   const parser = new DOMParser();
   let worker;
   let workerError;
@@ -23,10 +42,12 @@
     stage.replaceChildren();
     const program = `"use strict";
       const L = Object.freeze(${JSON.stringify(lines)}.map(Object.freeze));
-      function render(t) {
+      function renderFrame(t) {
         ${source.body}
+        // 模型可能返回完整的 render 声明及其前置辅助函数。
+        if (typeof render === "function") return render(t);
       }
-      self.onmessage = ({data: t}) => self.postMessage(render(t));
+      self.onmessage = ({data: t}) => self.postMessage(renderFrame(t));
     `;
     const url = URL.createObjectURL(new Blob([program], {type: "text/javascript"}));
     worker = new Worker(url);
@@ -59,8 +80,11 @@
 
   window.paintAnimation = async t => {
     const result = await requestFrame(t);
-    if (typeof result !== "string" || result.length > 48000) {
-      throw new Error("render(t) 必须返回最多 48000 字符的 SVG 片段");
+    if (typeof result !== "string") {
+      throw new Error(`render(t) 必须返回 SVG 字符串，实际返回类型：${typeof result}`);
+    }
+    if (result.length > 48000) {
+      throw new Error(`render(t) 返回了 ${result.length} 字符的 SVG，最多允许 48000 字符，请减少重复元素`);
     }
     const parsed = parser.parseFromString(`<svg xmlns="${ns}">${result}</svg>`, "image/svg+xml");
     if (parsed.querySelector("parsererror") || parsed.documentElement.localName !== "svg" || parsed.doctype) {
@@ -75,8 +99,11 @@
       }
       for (const attribute of node.attributes) {
         const {name, value} = attribute;
-        if (!attributes.has(name) || (/^(fill|stroke)$/.test(name) && !colors.test(value))) {
+        if (!attributes.has(name)) {
           throw new Error(`SVG 不支持属性或属性值 ${name}`);
+        }
+        if (/^(fill|stroke)$/.test(name) && !allowedColor(value)) {
+          throw new Error(`SVG 不支持属性或属性值 ${name}=${value.slice(0, 80)}，请使用本片 theme 中声明的颜色`);
         }
       }
       if (node.localName === "text") {

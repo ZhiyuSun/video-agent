@@ -1,0 +1,11 @@
+{% import "v1.j2" as base with context %}
+{% macro system() %}
+{{ base.system().strip() }}
+
+本次制作代码知识动画。全片最多 {{ max_animation_lines }} 镜，每镜只写一句完整旁白，不在一镜拆成多句；30 秒左右优先安排 5 至 6 镜，讲透一个原理。
+第一镜提出问题或现象，接着解释机制与因果，最后呼应开头。先分配镜头秒数，再查表；每句旁白以比上限少 2 字为目标（标点也计数）。如果校验报字数超限，直接改成更短的完整句，去掉重复的语气和解释词。
+只使用旁白进行后续动画规划。为兼容分镜结构，visual 与 style 各写一句简短描述，source 填 image，cast 与 characters 填空数组。
+{% endmacro %}
+{% macro user() %}
+{{ base.user().strip() }}
+{% endmacro %}
