@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from toolkit.audit import append_audit, open_audit, paid_calls_used
 from toolkit.definition import (
-    ArgumentIssue, ExecutionContext, ToolCall, ToolDefinition, ToolError, ToolErrorCode, ToolResult, ToolSchema,
+    ArgumentIssue, RunContext, ToolCall, ToolDefinition, ToolError, ToolErrorCode, ToolExecutionError, ToolResult, ToolSchema,
 )
 from toolkit.registry import ToolSnapshot
 from toolkit.sandbox import DiagramError, DiagramTimeout
@@ -68,7 +68,7 @@ class ToolRuntime:
         self.paid_call_limit = paid_call_limit
         self.approved_by = approved_by
 
-    def invoke(self, snapshot: ToolSnapshot, call: ToolCall, ctx: ExecutionContext) -> ToolResult:
+    def invoke(self, snapshot: ToolSnapshot, call: ToolCall, ctx: RunContext) -> ToolResult:
         if snapshot.run_dir != ctx.run_dir:
             raise ValueError("工具快照和 ExecutionContext 必须使用同一个运行目录")
 
@@ -76,7 +76,7 @@ class ToolRuntime:
             started = perf_counter()
             tool = snapshot.tools.get(call.name)
             paid = tool is not None and tool.risk == "paid"
-            limit = len(ctx.storyboard.shots) * 2 if self.paid_call_limit is None else self.paid_call_limit
+            limit = ctx.default_paid_call_limit if self.paid_call_limit is None else self.paid_call_limit
             common = {
                 "invocation_id": uuid4().hex,
                 "tool_call_id": call.id,
@@ -162,7 +162,7 @@ class ToolRuntime:
             return reply
 
     def _prepare(
-        self, tool: ToolDefinition[Any, Any] | None, call: ToolCall, ctx: ExecutionContext,
+        self, tool: ToolDefinition[Any, Any, Any] | None, call: ToolCall, ctx: RunContext,
     ) -> ToolSchema:
         if tool is None:
             raise _ToolFailure(ToolError(code="TOOL_NOT_FOUND", message="工具不存在"))
@@ -172,7 +172,7 @@ class ToolRuntime:
 
         try:
             args = tool.input_model.model_validate_json(
-                call.arguments_json, context={"shot_count": len(ctx.storyboard.shots)},
+                call.arguments_json, context=ctx.validation_context(),
             )
         except ValidationError as exc:
             errors = exc.errors(include_input=False, include_url=False, include_context=False)
@@ -184,9 +184,14 @@ class ToolRuntime:
         return args
 
     @staticmethod
-    def _execute(tool: ToolDefinition[Any, Any], handler: Callable[[], object]) -> object:
+    def _execute(tool: ToolDefinition[Any, Any, Any], handler: Callable[[], object]) -> object:
         try:
             return handler()
+        except ToolExecutionError as exc:
+            error = exc.error
+            if tool.risk == "paid":
+                error = error.model_copy(update={"retryable": False})
+            raise _ToolFailure(error) from None
         except (ImageToolError, TTSToolError) as exc:
             code, message = _PROVIDER_ERRORS.get(exc.code, ("UPSTREAM_ERROR", "上游服务调用失败"))
             # 付费工具只认供应商明确拒绝的业务限流，不能凭异常自报可重试。
@@ -212,7 +217,7 @@ class ToolRuntime:
 
     @staticmethod
     def _finalize(
-        call: ToolCall, tool: ToolDefinition[Any, Any] | None, outcome: object,
+        call: ToolCall, tool: ToolDefinition[Any, Any, Any] | None, outcome: object,
     ) -> tuple[ToolResult, ToolError | None]:
         if isinstance(outcome, _ToolFailure):
             error = outcome.error

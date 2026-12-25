@@ -61,10 +61,37 @@ class ToolError(ToolSchema):
     issues: list[ArgumentIssue] | None = None
 
 
+class ToolExecutionError(Exception):
+    """Handler 主动报告的已知业务失败。"""
+
+    def __init__(self, error: ToolError) -> None:
+        super().__init__(error.message)
+        self.error = error
+
+
 @dataclass(frozen=True, kw_only=True)
-class ExecutionContext:
+class RunContext:
     run_id: str
     run_dir: Path
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "run_dir", self.run_dir.resolve(strict=True))
+
+    def path(self, relative: str) -> Path:
+        path = self.run_dir / relative
+        resolve_run_path(self.run_dir, path)
+        return path
+
+    def validation_context(self) -> dict:
+        return {}
+
+    @property
+    def default_paid_call_limit(self) -> int:
+        return 0
+
+
+@dataclass(frozen=True, kw_only=True)
+class ExecutionContext(RunContext):
     storyboard: Storyboard
     image_client: MiniMaxImageTool | None = None
     voice_client: MiniMaxTTSTool | None = None
@@ -76,32 +103,34 @@ class ExecutionContext:
     voice_resume_task_id: int | None = None
 
     def __post_init__(self) -> None:
-        run_dir = self.run_dir.resolve(strict=True)
-        if self.renderer is not None and self.renderer.run_dir != run_dir:
+        super().__post_init__()
+        if self.renderer is not None and self.renderer.run_dir != self.run_dir:
             raise ValueError("渲染器和 ExecutionContext 必须使用同一个运行目录")
-        object.__setattr__(self, "run_dir", run_dir)
 
-    def path(self, relative: str) -> Path:
-        path = self.run_dir / relative
-        resolve_run_path(self.run_dir, path)
-        return path
+    def validation_context(self) -> dict:
+        return {"shot_count": len(self.storyboard.shots)}
+
+    @property
+    def default_paid_call_limit(self) -> int:
+        return len(self.storyboard.shots) * 2
 
 
 Input = TypeVar("Input", bound=ToolSchema)
 Output = TypeVar("Output", bound=ToolSchema)
+Context = TypeVar("Context", bound=RunContext)
 
 
 @dataclass(frozen=True, kw_only=True)
-class ToolDefinition(Generic[Input, Output]):
+class ToolDefinition(Generic[Input, Output, Context]):
     name: str
     version: int
     description: str
     input_model: type[Input]
     output_model: type[Output]
-    handler: Callable[[Input, ExecutionContext], Output | dict[str, object]]
+    handler: Callable[[Input, Context], Output | dict[str, object]]
     risk: ToolRisk
-    cached_handler: Callable[[Input, ExecutionContext], Callable[[], Output | dict[str, object]] | None] | None = None
-    resume_handler: Callable[[Input, ExecutionContext], Callable[[], Output | dict[str, object]] | None] | None = None
+    cached_handler: Callable[[Input, Context], Callable[[], Output | dict[str, object]] | None] | None = None
+    resume_handler: Callable[[Input, Context], Callable[[], Output | dict[str, object]] | None] | None = None
     error_model: ClassVar[type[ToolError]] = ToolError
 
     def to_model_tool(self) -> dict:

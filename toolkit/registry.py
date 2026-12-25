@@ -21,7 +21,7 @@ class ToolSnapshotError(ValueError):
 @dataclass(frozen=True)
 class ToolSnapshot:
     run_dir: Path
-    tools: Mapping[str, ToolDefinition[Any, Any]]
+    tools: Mapping[str, ToolDefinition[Any, Any, Any]]
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "tools", MappingProxyType(dict(self.tools)))
@@ -45,9 +45,9 @@ class ToolSnapshot:
 
 class ToolRegistry:
     def __init__(self) -> None:
-        self._definitions: dict[tuple[str, int], ToolDefinition[Any, Any]] = {}
+        self._definitions: dict[tuple[str, int], ToolDefinition[Any, Any, Any]] = {}
 
-    def register(self, tool: ToolDefinition[Any, Any]) -> None:
+    def register(self, tool: ToolDefinition[Any, Any, Any]) -> None:
         if not tool.name or type(tool.version) is not int or tool.version < 1:
             raise ValueError("工具必须有名称和正整数版本")
         key = (tool.name, tool.version)
