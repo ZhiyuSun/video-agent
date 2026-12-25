@@ -4,7 +4,7 @@
 
 流程：主题 → LLM 生成结构化分镜 → 校验/修复 → 每镜配图（Ken Burns 推拉）+ TTS 配音 → 烧录字幕 → 合成 MP4。
 
-分镜生成链路的分层和调用顺序见 [架构演进](docs/architecture/README.md)，每个阶段一份快照。
+项目现在的全貌（三个场景、共用底座、两处模型决策循环）见 [最新架构图](docs/architecture/week8-final.md)，各阶段的演进见 [架构演进](docs/architecture/README.md)，每个阶段一份快照。
 
 ## 代码渲染知识讲解动画
 
@@ -24,7 +24,7 @@ python -m render.animation runs/<run_id> --lines 4 --thinking disabled
 - **模型代码当不可信输入**：静态检查、SVG 白名单、文字预算、冷热跳一致和死画面校验，代码在断网的 Worker 里执行；画面按配音的句级时间戳对齐，全程写进 Trace。
 - **便宜模型可用**：示例由 DeepSeek Flash 写代码并审片。
 
-架构与已知边界见 [第 8 周快照](docs/architecture/week8.md)。思路参考 [AzenYes/leaderai-media-toolkit 的 lead-knowledge-animation](https://github.com/AzenYes/leaderai-media-toolkit/tree/main/skills/lead-knowledge-animation)（MIT），借鉴了其工程契约、逐句分镜、信息预算和审片包的做法。原有的逐镜出图链路仍保留，作为备选渲染器。
+返工决策与整体架构见 [最新架构快照](docs/architecture/week8-final.md)，渲染、校验和审片细节见 [第 8 周快照](docs/architecture/week8.md)。思路参考 [AzenYes/leaderai-media-toolkit 的 lead-knowledge-animation](https://github.com/AzenYes/leaderai-media-toolkit/tree/main/skills/lead-knowledge-animation)（MIT），借鉴了其工程契约、逐句分镜、信息预算和审片包的做法。原有的逐镜出图链路仍保留，作为备选渲染器。
 
 ## 一键启动
 
